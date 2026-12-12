@@ -45,6 +45,14 @@ DRUM_R, DRUM_H = 1.15, 2.5
 CARRIAGEWAY = ("drivable", "parking", "crossing")
 ON_ROAD_MAX = 0.25           # a flight standing more than this share on a road surface is left out (an OSM steps way
                              # drawn along a street the twin made wider: a 3 m flight on TUeCampus's lane, 2026-11-29)
+FOOT_WAYS = ("footway", "path", "cycleway", "pedestrian", "bridleway")   # bridge=* ways of these: footbridges
+BRIDGE_WIDTH = 2.5          # a footbridge without a width tag
+BRIDGE_MAX_W = 6.0
+DECK_THICK = 0.45           # the deck slab under its walking surface
+RAIL_H = 1.0                # parapet railing height (Bouwbesluit: 1.0 m where the drop is under 13 m)
+POST_EVERY = 1.6
+GAP_SHARE = 0.25            # a footbridge gets a deck when this share of its length has no surface under it
+SAMPLE_M = 0.5
 SURFACE_KINDS = ("drivable", "sidewalk", "crossing", "parking", "island", "median", "verge", "ground", "groundplane")
 WALL_KINDS = ("building_3dbag", "building")
 
@@ -101,7 +109,7 @@ def project(man: dict):
 
 
 def parse(data: dict, to_xy) -> dict:
-    parts, entrances, steps, ways, below = [], [], [], [], []
+    parts, entrances, steps, ways, below, bridges = [], [], [], [], [], []
     for e in data["elements"]:
         t = e.get("tags", {})
         if e["type"] == "node" and "entrance" in t:
@@ -120,11 +128,13 @@ def parse(data: dict, to_xy) -> dict:
                     t.get("level", "0").split(";")[0].strip() not in ("0", "")
                 if t["highway"] == "steps" and not indoor:
                     steps.append({"id": e["id"], "line": np.array(pts), "tags": t})
+                if t["highway"] in FOOT_WAYS and t.get("bridge", "no") not in ("no", "") and not indoor:
+                    bridges.append({"id": e["id"], "line": np.array(pts), "tags": t})
                 if not indoor:                      # corridors inside a building are not a way under it
                     ways.append(LineString(pts))
                 if _num(t.get("level", "0").split(";")[0], 0) < 0 or t.get("location") == "underground":
                     below.append(LineString(pts))
-    return {"parts": parts, "entrances": entrances, "steps": steps, "ways": ways, "below": below}
+    return {"parts": parts, "entrances": entrances, "steps": steps, "ways": ways, "below": below, "bridges": bridges}
 
 
 # --------------------------------------------------------------------------- the ground
@@ -409,8 +419,9 @@ def landing_box(hi, fwd, width, door_xy, reach=0.3):
 
 
 def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on_road_max=ON_ROAD_MAX,
-            no_overlap=True):
-    """Steps (and their landings to the doors they lead to). Returns {entrance id: floor z} and stats."""
+            no_overlap=True, tops=None):
+    """Steps (and their landings to the doors they lead to). Returns {entrance id: floor z} and stats; ``tops``
+    (a list) gets (top end xy, top z) of every flight made (a footbridge's deck starts there)."""
     st = {"flights": 0, "steps": 0, "landings": 0, "rails": 0}
     floor = {}
     widths = widths or {}
@@ -469,6 +480,8 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on
             c = start + fwd * (run * (k + 0.5))
             oriented_box(meshes["steps"], c, fwd, width, run, z0 - 0.3, z0 + STEP_RISE * (k + 1))
         ztop = z0 + STEP_RISE * n
+        if tops is not None:
+            tops.append((np.asarray(hi, float).copy(), ztop))
         st["flights"] += 1
         st["steps"] += n
         if door is not None and ddoor < 12.0:                            # the landing to the door
@@ -502,6 +515,95 @@ def flights(osm, ground, entrances, meshes, extra=(), widths=None, log=print, on
                                        np.array([fwd[0], fwd[1], 0.0]), 0.02, 0.45, 0.02)
                 st["rails"] += 1
     return floor, st
+
+
+def _end_z(ground, xy, tops, inward):
+    """A footbridge end's height: the top of a flight of steps ending there (within 1.5 m), else the surface at the
+    end or up to 3 m beyond it, away from the bridge (inward: the unit direction from the end into the bridge;
+    an OSM bridge way often ends at the water's edge)."""
+    near = [(float(np.hypot(*(t - xy))), z) for t, z in tops]
+    near = [nz for nz in near if nz[0] < 1.5]
+    if near:
+        return min(near)[1]
+    for back in (0.0, 0.5, 1.0, 2.0, 3.0):
+        p = xy - inward * back
+        z = ground.z(float(p[0]), float(p[1]), None)
+        if z is not None:
+            return z
+    return None
+
+
+def footbridges(osm, ground, meshes, tops=(), log=print):
+    """Decks for OSM footbridges (FOOT_WAYS with bridge=*) that the twin draws nothing for: a footway is no
+    OpenDRIVE road, so over a canal the water ran on under a missing bridge, its steps standing on both quays (DelftCentre's
+    Bagijnhofbrug, 2026-12-12). A deck is made where at least GAP_SHARE of the way has no surface under it (water,
+    a gap); a bridge whose way lies on a road surface (an OpenDRIVE bridge) or over a street (its surface under it)
+    is left alone. The walking surface runs straight from end to end (the top of a flight of steps that ends there,
+    else the ground at the end), a DECK_THICK slab under it, the width tag (else BRIDGE_WIDTH), railings RAIL_H high
+    on both sides. Measured: position, length and width (OSM); assumed: the slab, the railing and a straight
+    profile."""
+    st = {"bridges": 0, "deck_m": 0.0, "skipped_on_road": 0, "skipped_ground": 0, "skipped_no_ends": 0}
+    for b in osm.get("bridges", ()):
+        line = np.asarray(b["line"], float)
+        seg = np.diff(line, axis=0)
+        lens = np.hypot(seg[:, 0], seg[:, 1])
+        L = float(lens.sum())
+        if L < 2.0 or L > 120.0:
+            continue
+        ls = LineString(line)
+        n = max(2, int(L / SAMPLE_M))
+        pts = np.array([ls.interpolate(i / n, normalized=True).coords[0] for i in range(n + 1)])
+        if ground.on_carriageway(pts) > ON_ROAD_MAX:
+            st["skipped_on_road"] += 1
+            continue
+        gap = np.array([ground.z(float(x), float(y), None) is None for x, y in pts])
+        if gap.mean() < GAP_SHARE:
+            st["skipped_ground"] += 1
+            continue
+        fa = seg[0] / max(lens[0], 1e-9)
+        fb = -seg[-1] / max(lens[-1], 1e-9)
+        za = _end_z(ground, line[0], tops, fa)
+        zb = _end_z(ground, line[-1], tops, fb)
+        if za is None and zb is None:
+            st["skipped_no_ends"] += 1
+            continue
+        za = zb if za is None else za
+        zb = za if zb is None else zb
+        w = min(BRIDGE_MAX_W, _num(b["tags"].get("width"), BRIDGE_WIDTH)) or BRIDGE_WIDTH
+        acc = 0.0
+        for (p, q), d in zip(zip(line[:-1], line[1:]), lens):
+            if d < 1e-6:
+                continue
+            fwd = (q - p) / d
+            k = max(1, int(np.ceil(d / SAMPLE_M)))
+            for i in range(k):
+                s0, s1 = acc + d * i / k, acc + d * (i + 1) / k
+                ztop = za + (zb - za) * (0.5 * (s0 + s1)) / L
+                c = p + fwd * d * (i + 0.5) / k
+                oriented_box(meshes["steps"], c, fwd, w, d / k + 0.02, ztop - DECK_THICK, ztop)
+            # railings: a top bar along the segment and posts, both sides
+            r = np.array([fwd[1], -fwd[0]])
+            zmid = za + (zb - za) * (acc + d / 2) / L
+            dz = (zb - za) * d / L
+            up = np.array([fwd[0] * d, fwd[1] * d, dz])
+            up /= np.linalg.norm(up)
+            rr = np.array([r[0], r[1], 0.0])
+            for side in (-1, 1):
+                mid = p + fwd * d / 2 + r * side * (w / 2 - 0.04)
+                meshes["rail"].box(np.array([mid[0], mid[1], zmid + RAIL_H]), up, np.cross(rr, up), rr,
+                                   np.hypot(d, dz) / 2, 0.03, 0.03)
+                for j in range(int(d // POST_EVERY) + 1):
+                    sp = acc + j * POST_EVERY
+                    pe = p + fwd * j * POST_EVERY + r * side * (w / 2 - 0.04)
+                    zz = za + (zb - za) * sp / L
+                    meshes["rail"].box(np.array([pe[0], pe[1], zz + RAIL_H / 2]), rr, np.array([0, 0, 1.0]),
+                                       np.array([fwd[0], fwd[1], 0.0]), 0.025, RAIL_H / 2, 0.025)
+            acc += d
+        st["bridges"] += 1
+        st["deck_m"] = round(st["deck_m"] + L, 1)
+    if st["bridges"]:
+        log(f"osm_detail: {st['bridges']} footbridge decks ({st['deck_m']:.0f} m)")
+    return st
 
 
 def doors(osm, ground, buildings_fp, regions, floor, meshes, revolving=(), log=print):
@@ -605,8 +707,10 @@ def apply(ue, man, spec, meshes, append_wall, log=print) -> dict:
     osm = parse(data, project(man))
     ground = Ground(Path(ue), man)
     regions, st_open = open_ground(Path(ue), man, osm, ground, meshes, append_wall, log)
+    tops = []
     floor, st_steps = flights(osm, ground, osm["entrances"], meshes, spec.get("extra_steps", ()),
-                              spec.get("step_widths"), log)
+                              spec.get("step_widths"), log, tops=tops)
+    st_steps["footbridges"] = footbridges(osm, ground, meshes, tops, log)
     fps = [Polygon([(x / 100.0, -y / 100.0) for x, y in b["rings_ue"][0]]).buffer(0) for b in man["buildings"]]
     st_doors = doors(osm, ground, fps, regions, floor, meshes, spec.get("revolving", ()), log)
     return {"osm": {"parts": len(osm["parts"]), "entrances": len(osm["entrances"]), "steps": len(osm["steps"]),
@@ -638,7 +742,7 @@ def rebuild_steps(ue: Path, log=print) -> dict:
     """Make an export's OSM steps again with this code, in place: the flights and landings of tools/landmarks.py's
     OSM pass, and the flights' handrails in the rail asset (its door posts kept); nothing else touched (doors,
     walls, surfaces). For exports made before a fix to the steps (2026-11-29: landings turned over the top steps,
-    flights standing on a road). The old meshes go to ``steps_backup/``."""
+    flights standing on a road; 2026-12-12: footbridge decks, footbridges). The old meshes go to ``steps_backup/``."""
     import shutil
     import landmarks
     ue = Path(ue)
@@ -651,9 +755,14 @@ def rebuild_steps(ue: Path, log=print) -> dict:
     ground = Ground(ue, man, skip_fills=True)
     args = (osm["entrances"], spec.get("extra_steps", ()), spec.get("step_widths"))
     meshes = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}
-    _floor, st = flights(osm, ground, args[0], meshes, args[1], args[2], log)
+    tops = []
+    _floor, st = flights(osm, ground, args[0], meshes, args[1], args[2], log, tops=tops)
+    st["footbridges"] = footbridges(osm, ground, meshes, tops, log)
     old = {"steps": landmarks.Mesh(), "rail": landmarks.Mesh()}       # the handrails as the old code made them
-    flights(osm, ground, args[0], old, args[1], args[2], lambda *a: None, on_road_max=float("inf"), no_overlap=False)
+    old_tops = []
+    flights(osm, ground, args[0], old, args[1], args[2], lambda *a: None, on_road_max=float("inf"), no_overlap=False,
+            tops=old_tops)
+    footbridges(osm, ground, old, old_tops, lambda *a: None)     # a deck's railings from an earlier rebuild: redone
     done = 0
     for part, key in (("steps", "lm_steps"), ("rail", "lm_alu")):
         asset = f"{man['name']}_LM_osm_{part}"

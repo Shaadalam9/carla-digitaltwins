@@ -321,8 +321,13 @@ meshes):
   and never lies over the steps (one turned towards a door 21 degrees off the axis laid a slab over half of Atlas's
   north stairs, 2026-11-29); a flight standing more than a quarter on a road surface (an OSM steps way drawn along a
   street the twin made wider) is left out, and so is a flight or landing lying more than 15 % on one made before (two
-  OSM ways for one flight: 1.45 m slabs on ShibuyaCrossing's steps). `python tools/osm_detail.py <ue> --rebuild-steps` redoes an export's steps
-  (and their handrails) in place. An
+  OSM ways for one flight: 1.45 m slabs on ShibuyaCrossing's steps). **Footbridges**: an OSM footway, path or cycleway
+  with `bridge=*` is no OpenDRIVE road, so over a canal the level had the bridge's steps on both quays and water
+  between them (DelftCentre's Bagijnhofbrug, 2026-12-12). Where a quarter of such a way has no surface under it, it
+  now gets a deck (0.45 m slab, its `width` tag or 2.5 m) running straight from the top of the steps at each end (else
+  the quay), with 1.0 m railings; bridges on a road surface or over a street are left alone. DelftCentre gets 45
+  decks (501 m), AmsterdamDam 13. `python tools/osm_detail.py <ue> --rebuild-steps` redoes an export's steps, footbridge
+  decks and their railings in place. An
   arcade or passage under a raised building part gets a back wall wherever it meets the building's closed ground floor,
   so it never opens into an empty shell; a part raised more than 20 m (a high bridge or overhang) leaves the ground
   floor under it closed. A twin
