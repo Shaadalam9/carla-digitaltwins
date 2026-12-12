@@ -584,6 +584,57 @@ def test_twin_runs_the_steps_and_writes_credits(monkeypatch, tmp_path, capsys):
     assert args.func(args) == 0
     assert [Path(c[1]).name for c in ran] == ["road_clearance.py", "landmarks.py", "surface_gaps.py", "road_paving.py",
                                               "cycle_paths.py"]
+    # --bake: ue/bake_city.py bakes the level block by block (and the ring in its finish editor), without a watchdog
+    # around it (it watches each editor itself); the twin sums its state up in bake_report.json
+    monkeypatch.setattr(twin, "toolchain", lambda a: {"carla_python": "/c/venv/bin/python"})
+    monkeypatch.setattr(twin, "editor_paths", lambda tc: (Path("/ue/UnrealEditor-Cmd"), Path("/c/CarlaUnreal.uproject")))
+    monkeypatch.setattr(twin, "mem_available_gb", lambda: 64.0)
+    city_ok = {"v": True}
+    inner = fake_run
+
+    def bake_run(cmd, log_path, cwd=None, watchdog=None, nice=0):
+        c = [str(x) for x in cmd]
+        if c[1].endswith("bake_city.py"):
+            ran.append(c)
+            assert watchdog is None
+            work = Path(c[c.index("--work") + 1])
+            work.mkdir(parents=True, exist_ok=True)
+            (work / "city_bake.json").write_text(json.dumps({
+                "chunks": [{"id": "c000", "done": True, "actors": 300, "textured_materials": 40, "seconds": 200,
+                            "peak_rss_gb": 14.5}, {"id": "c001", "done": True, "actors": 200,
+                                                   "textured_materials": 30, "seconds": 150, "peak_rss_gb": 11.0}],
+                "splits": [], "finish": {"done": city_ok["v"], "seconds": 90, "peak_rss_gb": 9.0}}))
+            (work / "finish_report.json").write_text(json.dumps({
+                "content_total_mb": 410, "tm_cache": True, "far_ring": {"actors_placed": 12}}))
+            return {"rc": 0 if city_ok["v"] else 1, "seconds": 1.0, "peak_rss_gb": 0.0, "killed": None, "tail": []}
+        return inner(cmd, log_path, cwd, watchdog, nice)
+    monkeypatch.setattr(twin, "run", bake_run)
+    bargs = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Sal", "--out",
+                                            str(out), "--cache", str(tmp_path / "data"), "--bake"])
+    ran.clear()
+    capsys.readouterr()
+    assert bargs.func(bargs) == 0
+    city = [c for c in ran if c[1].endswith("bake_city.py")]
+    assert len(city) == 1
+    c = city[0]
+    assert c[c.index("--chunk-tiles") + 1] == "3" and c[c.index("--max-rss-gb") + 1] == "24"
+    assert c[c.index("--stages") + 1] == "chunks,finish,nav" and c[c.index("--python-bin") + 1] == "/c/venv/bin/python"
+    assert c[c.index("--manifest") + 1] == str((out / "ue" / "manifest.json").resolve()) and "--restart" in c
+    text = capsys.readouterr().out
+    assert "[twin] done bake: 512 actors, 70 textured materials, 410 MB of content; 2 blocks" in text
+    assert "far ring 12 actors" in text
+    summ = json.loads((out / "twin.json").read_text())
+    assert summ["bake"]["level_saved"] and summ["bake"]["actors_placed"] == 512
+    assert summ["steps"]["bake"]["chunks"] == 2 and summ["steps"]["bake"]["peak_rss_gb"] == 14.5
+    nonav = cli._build_parser().parse_args(["twin", "--bbox", *map(str, SALAMANCA), "--name", "Sal", "--out",
+                                            str(out), "--cache", str(tmp_path / "data"), "--bake", "--no-nav-build"])
+    ran.clear()
+    assert nonav.func(nonav) == 0
+    c = [c for c in ran if c[1].endswith("bake_city.py")][0]
+    assert c[c.index("--stages") + 1] == "chunks,finish"
+    city_ok["v"] = False
+    assert bargs.func(bargs) == 2
+    assert "bake_work" in capsys.readouterr().out
 
 
 def test_twin_stops_when_lanes_stay_blocked(monkeypatch, tmp_path, capsys):
@@ -758,3 +809,23 @@ def test_crossing_ways_become_zebras_with_their_walking_direction():
     assert d == pytest.approx([0.7071, 0.7071])
     bars = zebra_stripes(poly, along=d)
     assert len(bars) > 5                                   # diagonal bars across the diagonal walk
+
+
+# --------------------------------------------------------------------------- the steps' environment (newplace77)
+
+def test_steps_import_this_checkout_first(tmp_path):
+    """Every step runs with this checkout's TwinModel first on PYTHONPATH, so the tools never import another
+    installed twinmodel (a second clone's editable install); an existing PYTHONPATH is kept after it, once."""
+    root = str(twin.PKG.parent)
+    env = twin.step_env({"PYTHONPATH": "/elsewhere" + __import__("os").pathsep + root, "HOME": "/h"})
+    parts = env["PYTHONPATH"].split(__import__("os").pathsep)
+    assert parts[0] == root and parts.count(root) == 1 and "/elsewhere" in parts
+    assert env["PYTHONUNBUFFERED"] == "1" and env["HOME"] == "/h"
+    assert twin.step_env({})["PYTHONPATH"] == root
+    # a tool run by twin.run sees the checkout's package, not an installed one
+    out = tmp_path / "log.txt"
+    import sys
+    r = twin.run([sys.executable, "-c", "import twinmodel, os; print('PKG=' + os.path.dirname(twinmodel.__file__))"],
+                 out, cwd=tmp_path)
+    assert r["rc"] == 0
+    assert ("PKG=" + str(twin.PKG)) in out.read_text()
