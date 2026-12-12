@@ -60,10 +60,13 @@ PROVENANCE = "landmark: 3DBAG LoD 2.2 massing, detail described (tools/landmarks
 
 TUE_CAMPUS = {
     # De Zaale passes under the north end of the Atlas tower at street level (OSM: layer=-1 on the passage). The twin
-    # read it as underground: road 277 dives 6 m and De Zaale stops at the tower, behind a wall. Level it, join it to
-    # road 201 and pave the gap; walls over it start 4.2 m up (the sign at the passage: "Doorrijhoogte 4.20 m",
-    # Mapillary 2015).
-    "dezaale_passage": {"type": "passage", "road": "277", "to": "201", "z": 16.2575,
+    # read it as underground: the road into it dives 6 m and De Zaale stops at the tower, behind a wall. Level it, join
+    # it to the road on the far side and pave the gap; walls over it start 4.2 m up (the sign at the passage:
+    # "Doorrijhoogte 4.20 m", Mapillary 2015). The roads are found by where they start (road_at, to_at: x, y of the
+    # OpenDRIVE), not by id: OpenDRIVE ids shift whenever a road before them is added or dropped (2026-12-12: road
+    # "277" had become Onze Lieve Vrouwestraat and was bent into a 455 m line across the campus).
+    "dezaale_passage": {"type": "passage", "road_at": [-283.95, -34.95], "to_at": [-259.75, -34.86], "max_m": 40.0,
+                        "z": 16.2575,
                         "drop": {"layer": -1, "box": [-285.5, -278.5, -43.0, -26.0]},
                         "fill": {"x": [-282.4, -259.6], "axis_y": -34.9, "drive_half": 3.5, "walk_m": 2.0,
                                  "kerb_m": 0.15},
@@ -485,9 +488,25 @@ def coping(levels, mesh, height=0.9, thick=0.25, min_area=100.0):
 
 # --------------------------------------------------------------------------- passages
 
+def road_starting_at(roads, xy, tol: float = 2.0):
+    """The OpenDRIVE road (XML element) whose reference line starts nearest to ``xy`` (OpenDRIVE x, y), within ``tol``
+    metres; ValueError when none does."""
+    best, dist = None, tol
+    for r in roads:
+        g = r.find("planView").findall("geometry")[0]
+        d = math.hypot(float(g.get("x")) - xy[0], float(g.get("y")) - xy[1])
+        if d <= dist:
+            best, dist = r, d
+    if best is None:
+        raise ValueError(f"no OpenDRIVE road starts within {tol} m of {list(xy)}")
+    return best
+
+
 def patch_xodr(src: Path, dst: Path, spec: dict = TUE_CAMPUS) -> list:
-    """Level and join the roads of each passage in an OpenDRIVE file: road ``road`` becomes a straight line from its
-    start to the start of road ``to``, flat at ``z``, linked to it lane by lane."""
+    """Level and join the roads of each passage in an OpenDRIVE file: the road starting at ``road_at`` becomes a
+    straight line from its start to the start of the road starting at ``to_at``, flat at ``z``, linked to it lane by
+    lane. ``road`` / ``to`` (OpenDRIVE ids) are still read when a spec has no positions. A line longer than ``max_m``
+    means the wrong roads were found: ValueError, the file is not written."""
     import xml.etree.ElementTree as ET
     tree = ET.parse(src)
     root = tree.getroot()
@@ -496,12 +515,17 @@ def patch_xodr(src: Path, dst: Path, spec: dict = TUE_CAMPUS) -> list:
     for lm, s in spec.items():
         if s["type"] != "passage":
             continue
-        a, b = roads[s["road"]], roads[s["to"]]
+        a = road_starting_at(roads.values(), s["road_at"]) if "road_at" in s else roads[s["road"]]
+        b = road_starting_at(roads.values(), s["to_at"]) if "to_at" in s else roads[s["to"]]
         ga = a.find("planView").findall("geometry")[0]
         gb = b.find("planView").findall("geometry")[0]
         x0, y0 = float(ga.get("x")), float(ga.get("y"))
         x1, y1 = float(gb.get("x")), float(gb.get("y"))
         length = math.hypot(x1 - x0, y1 - y0)
+        if length > s.get("max_m", 100.0):
+            raise ValueError(f"{lm}: roads {a.get('id')} -> {b.get('id')} would be joined by a {length:.0f} m line "
+                             f"(max {s.get('max_m', 100.0)} m): wrong roads")
+        ida, idb = a.get("id"), b.get("id")
         pv = a.find("planView")
         for g in list(pv):
             pv.remove(g)
@@ -514,7 +538,7 @@ def patch_xodr(src: Path, dst: Path, spec: dict = TUE_CAMPUS) -> list:
             ep.remove(e)
         zb = float(b.find("elevationProfile").findall("elevation")[0].get("a"))
         ET.SubElement(ep, "elevation", s="0", a=f"{s['z']:.6f}", b=f"{(zb - s['z']) / length:.9f}", c="0", d="0")
-        for road, kind, other, cp in ((a, "successor", s["to"], "start"), (b, "predecessor", s["road"], "end")):
+        for road, kind, other, cp in ((a, "successor", idb, "start"), (b, "predecessor", ida, "end")):
             link = road.find("link")
             old = link.find(kind)
             if old is not None:
@@ -531,7 +555,7 @@ def patch_xodr(src: Path, dst: Path, spec: dict = TUE_CAMPUS) -> list:
                 for o in ll.findall(kind):
                     ll.remove(o)
                 ET.SubElement(ll, kind, id=lane.get("id"))
-        done.append({"road": s["road"], "to": s["to"], "length_m": round(length, 2), "z": s["z"]})
+        done.append({"road": ida, "to": idb, "length_m": round(length, 2), "z": s["z"]})
     tree.write(dst, encoding="utf-8", xml_declaration=True)
     return done
 
