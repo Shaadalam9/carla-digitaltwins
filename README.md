@@ -63,6 +63,17 @@ side whose own tags say `cycleway=track` gets its parking lane between the traff
 OSM street are often 2-3 m apart, so the match goes by the order of the strips across the street, not by their place
 (`lanegraph._kerb_cycle_sides`, `twinmodel/ingest/street_areas.py`).
 
+Outside the canyons the same map sets the carriageway's width (`lanegraph._street_area_carriageway`): where the BGT's
+carriageway (rijbaan plus the parkeervlakken touching it, measured across the road every 3 m) is wider than the
+twin's lanes, the extra width is parking bays along the kerbs, not raised pavement. Before, TUeCampus De Zaale (a
+10 m brick rijbaan with cars along both kerbs) had 7 m of lanes and grey pavement where the cars stand; now it has
+two 3.0 m lanes and two 2.0 m bays. Bays go along every kerb where the BGT draws parkeervlak; where it draws none,
+only on two-way 30 km/h streets of the kerb-parking classes without cycle lanes on the carriageway (checked on the
+aerial photos: elsewhere the extra was an advisory cycle lane, the buffer of a divided road's half, or a square). The
+driving lanes narrow to 3.0 m at most to fit a bay (`LaneRules.area_lane_floor`), bays are 1.8-2.5 m, the pavement
+keeps its width outside them, and the carriageway is moved onto the BGT's (up to 2.5 m). TUeCampus: 13 roads, EhvCentre
+25, AmsterdamDam 1 (2026-12-12). Twins get it at their next build (a re-bake).
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input

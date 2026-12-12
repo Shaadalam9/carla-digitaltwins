@@ -82,6 +82,10 @@ class LaneRules:
     # a street canyon's leftover beside its carriageway is a separate cycle track, not parking, on a side along which
     # an OSM highway=cycleway way runs for at least this share of the street (lanegraph._cycle_track_sides)
     track_share: float = 0.5
+    # a carriageway measured on an official street-surface map (NL: the BGT rijbaan + parkeervlak, lanegraph.
+    # _street_area_carriageway) wider than the twin's lanes holds parking bays; to fit a bay on both sides the driving
+    # lanes narrow down to this (a 30 km/h street with cars along both kerbs has ~3 m lanes, below the taper floor)
+    area_lane_floor: float = 3.0
 
     def for_class(self, highway: str) -> ClassDefaults:
         return self.classes.get(highway, self.fallback)
