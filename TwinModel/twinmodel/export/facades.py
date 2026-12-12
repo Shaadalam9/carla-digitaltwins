@@ -696,6 +696,36 @@ def _periodic_noise(shape, scale_px: float, rng) -> np.ndarray:
     return out / m if m > 0 else out
 
 
+# Weathering (realism round 77, 2026-12-12): against street photos the twins' walls had 40 % of the fine detail
+# (Salamanca and Shibuya facades: 0.050 vs 0.12-0.124 |Laplacian|/luma) and were more saturated (0.24-0.25 vs
+# 0.16-0.19): a flat paint colour. Real walls carry a grey-brown film of dirt that is uneven over metres, streaks
+# washed down by rain, paint faded by the sun, and plaster or concrete a trowelled grain (millimetre-to-centimetre relief, blotches).
+WEATHER_WALLS = ("render", "concrete", "brick", "tile")
+GRIME = (112, 106, 98)
+GRIME_SHARE = 0.13          # mean share of the dirt film in the wall colour
+FADE = 0.12                 # paint and stone faded by sun and rain: this much of the colour moves to its own grey
+STREAK_DARK = 0.14          # darkest a rain streak makes the wall (streaks come in patches)
+GRAIN_TONE = 0.12           # plaster grain in the albedo (relative), also its relief in the normal map
+
+
+def _weather(col, height, style: Style, rng, ppm: float):
+    """The wall layer weathered (module comment above WEATHER_WALLS); ppm = texture pixels per metre."""
+    h, w = height.shape
+    grey = (col * np.array([0.2126, 0.7152, 0.0722])).sum(-1, keepdims=True)
+    col = col * (1.0 - FADE) + grey * FADE
+    film = np.clip(GRIME_SHARE + 0.09 * _periodic_noise((h, w), 1.5 * ppm, rng), 0.03, 0.22)
+    col = col * (1.0 - film[..., None]) + np.asarray(GRIME, float) * film[..., None]
+    streak = np.clip(_periodic_noise_aniso((h, w), 0.08 * ppm, 1.2 * ppm, rng), 0.0, 1.0)
+    streak *= np.clip(0.5 + 2.0 * _periodic_noise_aniso((h, w), 1.2 * ppm, 2.5 * ppm, rng), 0.0, 1.0)
+    col = col * (1.0 - STREAK_DARK * streak)[..., None]
+    if style.wall in ("render", "concrete"):
+        g = 0.6 * _periodic_noise((h, w), max(1.0, 0.006 * ppm), rng) + 0.4 * _periodic_noise((h, w), 0.03 * ppm, rng)
+        height = height + 0.35 * g
+        col = col * (1.0 + GRAIN_TONE * g)[..., None]
+        col = col * (1.0 + 0.05 * _periodic_noise((h, w), 0.4 * ppm, rng))[..., None]
+    return col, height
+
+
 def _brick_layer(h, w, mw, mh, style: Style, colour, rng, tone_sd: float = 0.09):
     """Running-bond brick wall over a (mw x mh metre) tile: colour image and height map."""
     bl, ch = style.brick_m
@@ -787,7 +817,8 @@ def _metal_panels(col, height, mw, mh, style: Style, rng):
     return col, height
 
 
-def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0, windows: bool = True):
+def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0, windows: bool = True,
+                 weather: bool = True):
     """(base colour uint8 HxWx3, normal uint8 HxWx3, ORM uint8 HxWx4) for one tile of a style:
     TEX_BAYS x TEX_STOREYS modules, seamless in both directions, row 0 = top. ``windows=False``: the wall
     without its painted windows (floor bands stay), for walls whose windows are geometry (export/windows.py).
@@ -833,6 +864,9 @@ def synth_facade(style: Style, variant: int = 0, px: int = TEX_PX, seed: int = 0
     # dirt / tone: tileable low-frequency variation
     col *= (1.0 + 0.06 * _periodic_noise((h, w), 48, rng))[..., None]
     col *= (1.0 + 0.03 * _periodic_noise((h, w), 6, rng))[..., None]
+    if weather and style.wall in WEATHER_WALLS:   # own draws: everything after it is drawn as before
+        col, height = _weather(col, height, style, np.random.default_rng(_crc("weather", style.name, variant, seed)),
+                               w / mw)
     rough = np.full((h, w), {"brick": 0.88, "render": 0.88, "concrete": 0.86, "tile": 0.55,
                              "metal_panel": 0.42}.get(style.wall, 0.45))
     rough *= 1.0 + 0.06 * _periodic_noise((h, w), 24, rng)

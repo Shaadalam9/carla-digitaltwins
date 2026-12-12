@@ -28,6 +28,24 @@ Surface" texture (tools/ground_surface.py: OSM surface tags; R = asphalt) says a
     pattern  = lerp(pattern, asphalt, surface.R)              (normal likewise); the default surface (black) is
                                                               "unknown": round 72's pavers or clinker
 
+With the look maps too (twin_materials.LOOK_SHARED, round 77) the grass part becomes (twin_materials explains why):
+
+    far      = saturate((camera distance - Far Start M) / Far Range M)
+    pick     = max(pick, far)                                  (the larger, turned sample far away: no repeat)
+    grassB   = lerp(albedoB(uvB), albedoB(uvB2), far)          (a darker, denser grass; uvB its own tile, offset)
+    w        = saturate((macro(world XY / Macro C M) - (1 - Grass B Share)) x 4)
+    grass    = lerp(grass, grassB, w) x tint x brightness
+    dry      = saturate((macro(world XY / Dry Patch M) - (1 - Lawn Dryness)) x 3);  grass = lerp(grass, grass x straw, dry)
+    grass    = desaturate(grass, 1 - Lawn Saturation) x Lawn Value
+    mask     = A of Lawn Mask Tint; near = its mip + 2 (about a metre around); around = its mip + 4 (about 4 m)
+    shade    = saturate((Fill Max Luma - luma(photo)) x 10)    (dark photo: shade, not paving)
+    filled   = max(mask, saturate((around - 0.25) x 5) x shade)    (holes in a lawn: worn ground, not the photo)
+    lawnish  = max(mask, saturate((around - 0.55) x 5) x shade)    (deep inside a lawn: grass)
+    worn     = max(saturate((0.85 - near) x 3 x Wear Amount x 2 - noise(world XY / Wear Noise M)) x mask,
+                   filled - lawnish)
+    grass    = lerp(grass, wear(world XY / Wear Tile M) x Lawn Value, worn)      (normal likewise)
+    alpha    = saturate((filled - 0.5) x Mask Sharpness + 0.5)  replaces the mask in the final lerps
+
 The grass maps come from the export (manifest ``lawn_material``, textures/lawn/) and are imported next to the
 master; they are its texture-object defaults, so a tile's instance sets only BaseColor and Lawn Mask Tint. Not
 weather-aware (CARLA's wetness lives in M_GeneralMaster's graph): a wet lawn looks as a dry one.
@@ -110,7 +128,7 @@ def shared_textures(manifest, name, scratch):
         if not rel or not os.path.exists(os.path.join(base, rel)):
             raise RuntimeError("lawn_material.%s missing in the export" % slot)
         out[slot] = _import(os.path.join(base, rel), d, "T_Lawn_%s" % slot, srgb, comp)
-    for opt in (tm.PAVING_SHARED, tm.ASPHALT_SHARED):        # optional (rounds 72, 73)
+    for opt in (tm.PAVING_SHARED, tm.ASPHALT_SHARED, tm.LOOK_SHARED):        # optional (rounds 72, 73, 77)
         if all(lm.get(s) and os.path.exists(os.path.join(base, lm[s])) for s in opt):
             for slot, (_, srgb, comp, _) in sorted(opt.items()):
                 out[slot] = _import(os.path.join(base, lm[slot]), d, "T_Lawn_%s" % slot, srgb, comp)
@@ -140,9 +158,12 @@ def build_master(name, texs, scalars=None):
                                                                       unreal.MaterialFactoryNew())
     paving = all(k in texs for k in tm.PAVING_SHARED)
     asphalt = paving and all(k in texs for k in tm.ASPHALT_SHARED) and "nosurface" in texs
+    look = all(k in texs for k in tm.LOOK_SHARED)
     scalars = dict(scalars or tm.LAWN_SCALARS)
     if paving:
         scalars = {**tm.PAVING_SCALARS, **scalars}
+    if look:
+        scalars = {**tm.LOOK_SCALARS, **scalars}
     x0, y0 = -2600, -400
 
     def node(cls, dx, dy, **props):
@@ -166,7 +187,7 @@ def build_master(name, texs, scalars=None):
     def sampler(st):
         return getattr(unreal.MaterialSamplerType, st)
 
-    shared = {**tm.LAWN_SHARED, **tm.PAVING_SHARED, **tm.ASPHALT_SHARED}
+    shared = {**tm.LAWN_SHARED, **tm.PAVING_SHARED, **tm.ASPHALT_SHARED, **tm.LOOK_SHARED}
 
     def tex_object(slot, dy):
         pname, _, _, _ = shared[slot]
@@ -225,6 +246,16 @@ def build_master(name, texs, scalars=None):
     mul3 = node(unreal.MaterialExpressionMultiply, 1200, 450, const_b=3.0)
     link(sub, "", mul3, "A")
     link(mul3, "", pick, "")
+    if look:        # far away the larger, turned sample (module docstring)
+        cam = node(unreal.MaterialExpressionCameraPositionWS, 0, 2000)
+        dist = binop(unreal.MaterialExpressionDistance, cam, wp, 150, 2000)
+        dist_m = node(unreal.MaterialExpressionMultiply, 300, 2000, const_b=0.01)
+        link(dist, "", dist_m, "A")
+        far = node(unreal.MaterialExpressionSaturate, 750, 2000)
+        link(binop(unreal.MaterialExpressionDivide,
+                   binop(unreal.MaterialExpressionSubtract, dist_m, scalar("Far Start M", 2100), 450, 2000),
+                   scalar("Far Range M", 2200), 600, 2000), "", far, "")
+        pick = binop(unreal.MaterialExpressionMax, pick, far, 1450, 520)
     g = lerp(ga, gb, pick, 1500, -350, a_out="RGB", b_out="RGB")
     bright = node(unreal.MaterialExpressionLinearInterpolate, 1200, 650, const_a=0.88, const_b=1.12)
     link(m2, "R", bright, "Alpha")
@@ -232,8 +263,123 @@ def build_master(name, texs, scalars=None):
               texture=texs["plain"], sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     tint = node(unreal.MaterialExpressionMultiply, 1200, 900, const_b=2.0)
     link(lt, "RGB", tint, "A")
+    mask_node, mask_out = lt, "A"
+    worn = wear_n = None
+    if look:
+        def world_uv(pname, dy, offset=None):
+            cm = binop(unreal.MaterialExpressionMultiply, scalar(pname, dy), const(100.0, 0, dy + 60), 150, dy)
+            uv = binop(unreal.MaterialExpressionDivide, xy, cm, 300, dy)
+            if offset:
+                off = node(unreal.MaterialExpressionConstant2Vector, 300, dy + 60, r=offset[0], g=offset[1])
+                uv = binop(unreal.MaterialExpressionAdd, uv, off, 450, dy)
+            return uv
+
+        def turned(uv, dy, k=0.43):
+            uu = node(unreal.MaterialExpressionComponentMask, 600, dy, r=True, g=False, b=False, a=False)
+            vv = node(unreal.MaterialExpressionComponentMask, 600, dy + 60, r=False, g=True, b=False, a=False)
+            link(uv, "", uu, "")
+            link(uv, "", vv, "")
+            return binop(unreal.MaterialExpressionMultiply, binop(unreal.MaterialExpressionAppendVector, vv, uu,
+                                                                  750, dy), const(k, 750, dy + 60), 900, dy)
+
+        def sat_ramp(x, sub_v, mul_v, dx, dy, x_out=""):
+            a = node(unreal.MaterialExpressionSubtract, dx, dy, const_b=float(sub_v))
+            link(x, x_out, a, "A")
+            b = node(unreal.MaterialExpressionMultiply, dx + 100, dy, const_b=float(mul_v))
+            link(a, "", b, "A")
+            c = node(unreal.MaterialExpressionSaturate, dx + 200, dy)
+            link(b, "", c, "")
+            return c
+
+        # the second grass, mixed in by a 9 m noise
+        uvb = world_uv("Grass B Tile M", 2400, (0.37, 0.11))
+        objb = tex_object("albedo_b", 2400)
+        gb1 = sample(objb, "albedo_b", uvb, 1050, 2400)
+        gb2 = sample(objb, "albedo_b", turned(uvb, 2500), 1050, 2550)
+        grass_b = lerp(gb1, gb2, far, 1300, 2450, a_out="RGB", b_out="RGB")
+        mc = sample(mac, "macro", world_uv("Macro C M", 2700, (0.21, 0.63)), 1050, 2700)
+        share = binop(unreal.MaterialExpressionSubtract, const(1.0, 1050, 2800), scalar("Grass B Share", 2800, 900),
+                      1200, 2800)
+        wmix = node(unreal.MaterialExpressionSaturate, 1500, 2700)
+        w4 = node(unreal.MaterialExpressionMultiply, 1400, 2700, const_b=4.0)
+        link(binop(unreal.MaterialExpressionSubtract, mc, share, 1300, 2700, a_out="R"), "", w4, "A")
+        link(w4, "", wmix, "")
+        g = lerp(g, grass_b, wmix, 1600, 2450)
     gt = binop(unreal.MaterialExpressionMultiply, g, tint, 1700, -300)
     grass = binop(unreal.MaterialExpressionMultiply, gt, bright, 1900, -250)
+    if look:
+        # dry patches by climate
+        md = sample(mac, "macro", world_uv("Dry Patch M", 3000, (0.53, 0.29)), 1050, 3000)
+        dthr = binop(unreal.MaterialExpressionSubtract, const(1.0, 1050, 3100), scalar("Lawn Dryness", 3100, 900),
+                     1200, 3100)
+        dry = node(unreal.MaterialExpressionSaturate, 1500, 3000)
+        d3 = node(unreal.MaterialExpressionMultiply, 1400, 3000, const_b=3.0)
+        link(binop(unreal.MaterialExpressionSubtract, md, dthr, 1300, 3000, a_out="R"), "", d3, "A")
+        link(d3, "", dry, "")
+        straw = node(unreal.MaterialExpressionConstant3Vector, 1700, 3100,
+                     constant=unreal.LinearColor(1.3, 1.05, 0.5, 1.0))
+        grass = lerp(grass, binop(unreal.MaterialExpressionMultiply, grass, straw, 1850, 3100), dry, 2000, 3000)
+        # grade: saturation and value
+        frac = binop(unreal.MaterialExpressionSubtract, const(1.0, 2000, 3300), scalar("Lawn Saturation", 3300, 1900),
+                     2100, 3300)
+        des = node(unreal.MaterialExpressionDesaturation, 2250, 3200)
+        link(grass, "", des, "")
+        link(frac, "", des, "Fraction")
+        value = scalar("Lawn Value", 3400, 2200)
+        grass = binop(unreal.MaterialExpressionMultiply, des, value, 2400, 3200)
+        # the mask's neighbourhood from its low mips: holes in a lawn and its edges
+        def mask_mip(bias, dy):
+            n = node(unreal.MaterialExpressionTextureSampleParameter2D, 900, dy,
+                     parameter_name=tm.LAWN_TEXTURE_PARAM, texture=texs["plain"],
+                     sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR,
+                     mip_value_mode=unreal.TextureMipValueMode.TMVM_MIP_BIAS, const_mip_value=int(bias))
+            return n
+        near = mask_mip(2.0, 3600)
+        around = mask_mip(4.0, 3750)
+        luma_p = node(unreal.MaterialExpressionConstant3Vector, 1200, 3900,
+                      constant=unreal.LinearColor(0.2126, 0.7152, 0.0722, 1.0))
+        plum = binop(unreal.MaterialExpressionDotProduct, photo_raw := node(
+            unreal.MaterialExpressionTextureSampleParameter2D, 900, 3900,
+            parameter_name=tm.TEXTURE_PARAMS["base_color"],
+            texture=EAL.load_asset("/Engine/EngineResources/DefaultTexture"),
+            sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_COLOR), luma_p, 1350, 3900, a_out="RGB")
+        shade = node(unreal.MaterialExpressionSaturate, 1700, 3900)
+        sh10 = node(unreal.MaterialExpressionMultiply, 1600, 3900, const_b=10.0)
+        link(binop(unreal.MaterialExpressionSubtract, scalar("Fill Max Luma", 4000, 1350), plum, 1500, 3900), "",
+             sh10, "A")
+        link(sh10, "", shade, "")
+        fill_w = binop(unreal.MaterialExpressionMultiply, sat_ramp(around, 0.25, 5.0, 1200, 3750, x_out="A"), shade,
+                       1800, 3750)
+        fill_g = binop(unreal.MaterialExpressionMultiply, sat_ramp(around, 0.55, 5.0, 1200, 3820, x_out="A"), shade,
+                       1800, 3820)
+        filled = binop(unreal.MaterialExpressionMax, lt, fill_w, 1950, 3750, a_out="A")
+        lawnish = binop(unreal.MaterialExpressionMax, lt, fill_g, 1950, 3820, a_out="A")
+        hole_wear = binop(unreal.MaterialExpressionSubtract, filled, lawnish, 2100, 3800)
+        # edges: where the metre around is not all lawn, broken up by a fine noise
+        mw = sample(mac, "macro", world_uv("Wear Noise M", 4200, (0.77, 0.41)), 1050, 4200)
+        amt = node(unreal.MaterialExpressionMultiply, 1400, 4300, const_b=6.0)
+        link(scalar("Wear Amount", 4300, 1250), "", amt, "A")
+        edge0 = node(unreal.MaterialExpressionSubtract, 1200, 3600, const_a=0.85)
+        link(near, "A", edge0, "B")
+        edge = binop(unreal.MaterialExpressionMultiply, edge0, amt, 1500, 3600)
+        edge = binop(unreal.MaterialExpressionSubtract, edge, mw, 1650, 3600, b_out="R")
+        edge_s = node(unreal.MaterialExpressionSaturate, 1800, 3600)
+        link(edge, "", edge_s, "")
+        edge_w = binop(unreal.MaterialExpressionMultiply, edge_s, lt, 1950, 3600, b_out="A")
+        worn = binop(unreal.MaterialExpressionMax, edge_w, hole_wear, 2250, 3700)
+        uvw = world_uv("Wear Tile M", 4500, (0.13, 0.87))
+        wear_c = sample(tex_object("wear_d", 4500), "wear_d", uvw, 1050, 4500)
+        wear_rgb = binop(unreal.MaterialExpressionMultiply, wear_c, value, 1300, 4500, a_out="RGB")
+        grass = lerp(grass, wear_rgb, worn, 2550, 3300)
+        wear_n = sample(tex_object("wear_n", 4700), "wear_n", uvw, 1050, 4700)
+        sharp = node(unreal.MaterialExpressionSubtract, 2100, 3950, const_b=0.5)
+        link(filled, "", sharp, "A")
+        alpha = binop(unreal.MaterialExpressionMultiply, sharp, scalar("Mask Sharpness", 4000, 2000), 2250, 3950)
+        alpha_h = node(unreal.MaterialExpressionAdd, 2400, 3950, const_b=0.5)
+        link(alpha, "", alpha_h, "A")
+        mask_node = node(unreal.MaterialExpressionSaturate, 2550, 3950)
+        link(alpha_h, "", mask_node, "")
+        mask_out = ""
     photo = node(unreal.MaterialExpressionTextureSampleParameter2D, 1700, -700,
                  parameter_name=tm.TEXTURE_PARAMS["base_color"],
                  texture=EAL.load_asset("/Engine/EngineResources/DefaultTexture"),
@@ -303,17 +449,25 @@ def build_master(name, texs, scalars=None):
             an = sample(tex_object("asphalt_n", -3300), "asphalt_n", uva, 900, -3300)
             pn = lerp(pn, an, surf, 1850, -2250, b_out="RGB", alpha_out="R")
         ground_n = lerp(flat, pn, amount, 1900, 1000)
-    base = lerp(photo_rgb, grass, lt, 2150 + (1300 if paving else 0), -400, a_out=photo_out, alpha_out="A")
+    base = lerp(photo_rgb, grass, mask_node, 2150 + (1300 if paving else 0), -400, a_out=photo_out,
+                alpha_out=mask_out)
     # normal, roughness, specular
     nrm = tex_object("normal", 1200)
     gn = sample(nrm, "normal", uv1, 900, 1200)
-    normal = lerp(ground_n, gn, lt, 2150, 1150, b_out="RGB", alpha_out="A")
+    gn_out = "RGB"
+    if look:        # the second grass's and the worn ground's normals where they are drawn
+        gnb = sample(tex_object("normal_b", 5000), "normal_b", uvb, 1050, 5000)
+        gn = lerp(gn, gnb, wmix, 1700, 5000, a_out="RGB", b_out="RGB")
+        gn = lerp(gn, wear_n, worn, 1850, 5000, b_out="RGB")
+        gn_out = ""
+    normal = lerp(ground_n, gn, mask_node, 2150, 1150, b_out=gn_out, alpha_out=mask_out)
     rgh = tex_object("roughness", 1500)
     gr = sample(rgh, "roughness", uv1, 900, 1500)
     gr2 = node(unreal.MaterialExpressionLinearInterpolate, 1700, 1500, const_a=0.78, const_b=1.0)
     link(gr, "R", gr2, "Alpha")
-    rough = lerp(const(0.9, 1700, 1400), gr2, lt, 2150, 1450, alpha_out="A")
-    spec = lerp(const(0.5, 1700, 1750), scalar("Lawn Specular", 1850, 1700), lt, 2150, 1750, alpha_out="A")
+    rough = lerp(const(0.9, 1700, 1400), gr2, mask_node, 2150, 1450, alpha_out=mask_out)
+    spec = lerp(const(0.5, 1700, 1750), scalar("Lawn Specular", 1850, 1700), mask_node, 2150, 1750,
+                alpha_out=mask_out)
     for n, prop in ((base, "MP_BASE_COLOR"), (normal, "MP_NORMAL"), (rough, "MP_ROUGHNESS"),
                     (spec, "MP_SPECULAR")):
         if not MEL.connect_material_property(n, "", getattr(unreal.MaterialProperty, prop)):
@@ -341,6 +495,7 @@ def ensure_master(manifest, name, scratch):
         lm = manifest.get("lawn_material") or {}
         scalars["Grass Tile M"] = float(lm.get("tile_m") or scalars["Grass Tile M"])
         scalars.update({k: float(v) for k, v in (lm.get("paving_scalars") or {}).items()})
+        scalars.update({k: float(v) for k, v in (lm.get("look_scalars") or {}).items()})
         return build_master(name, texs, scalars)
     except Exception as exc:  # noqa: BLE001
         unreal.log_warning("[twin_lawn] lawn master unavailable (%s): lawns keep the photo" % exc)

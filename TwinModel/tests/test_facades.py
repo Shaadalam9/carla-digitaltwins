@@ -460,6 +460,31 @@ def test_facade_detail_textures_for_a_baked_level(tmp_path):
         tool.plan("nl")
 
 
+def test_facade_detail_for_every_facade_a_level_has(tmp_path):
+    # --existing (realism round 77): the level's own facade textures, each style and variant it has, regional look
+    import json
+    tool = _facade_detail_tool()
+    tex = tmp_path / "Textures"
+    tex.mkdir()
+    for f in ("T_Lvl_facade_render_warm_2_d.uasset", "T_Lvl_facade_render_warm_2_n.uasset",
+              "T_Lvl_facade_office_glass_1_d.uasset", "T_Lvl_facade_gone_style_0_d.uasset", "T_Lvl_roof_d.uasset"):
+        (tex / f).write_bytes(b"")
+    have = tool.existing_facades(str(tex), "Lvl")
+    assert have == {"render_warm": [2], "office_glass": [1], "gone_style": [0]}
+    assert dict(tool.plan_existing("jp", have)) == {"render_warm": "render_warm", "office_glass": "jp_curtain"}
+    out = tmp_path / "out"
+    tool.make_textures(str(out), "Lvl", "es", px=64, have=have)
+    names = set(json.load(open(out / "facades.json"))["assets"])
+    assert {"T_Lvl_facade_render_warm_2_d", "T_Lvl_facade_office_glass_1_orm"} <= names
+    assert "T_Lvl_facade_render_warm_0_d" not in names and not any("gone_style" in n for n in names)
+    copy = tmp_path / "copy"
+    tool.make_textures(str(copy), "LvlWin", "es", px=64, have={"render_warm": [0]}, asset_name="Lvl")
+    meta = json.load(open(copy / "facades.json"))
+    assert meta["name"] == "LvlWin" and "T_Lvl_facade_render_warm_0_d" in meta["assets"]
+    with pytest.raises(SystemExit):
+        tool.make_textures(str(tmp_path / "none"), "Lvl", "es", px=64, have={})
+
+
 def test_facade_detail_texture_settings_match_the_bake():
     import ast
     from pathlib import Path
@@ -469,3 +494,25 @@ def test_facade_detail_texture_settings_match_the_bake():
             bake = ast.literal_eval(node.value)
     tool = _facade_detail_tool()
     assert all(bake[k] == v for k, v in tool.TEXTURE_SETTINGS.items())
+
+
+def test_walls_weather_without_moving_their_detail():
+    # realism round 77: a dirt film (less saturated), rain streaks and plaster grain on the wall layer only
+    st = fc.STYLES["render_warm"]
+    a, n, _ = fc.synth_facade(st, 1, px=256, windows=False)
+    b, m, _ = fc.synth_facade(st, 1, px=256, windows=False, weather=False)
+
+    def sat(x):
+        x = x.astype(float)
+        return ((x.max(-1) - x.min(-1)) / np.maximum(x.max(-1), 1)).mean()
+
+    def fine(x):
+        y = x.astype(float).mean(-1)
+        return np.abs(4 * y - np.roll(y, 1, 0) - np.roll(y, -1, 0) - np.roll(y, 1, 1) - np.roll(y, -1, 1)).mean()
+
+    assert sat(a) < 0.88 * sat(b)
+    assert fine(a) > 1.5 * fine(b)
+    assert np.abs(n.astype(int) - 128).mean() > np.abs(m.astype(int) - 128).mean()
+    # windows, bands and iron are drawn over the weathered wall exactly as before
+    w1, _, _ = fc.synth_facade(fc.STYLES["stone_balcony"], 0, px=256)
+    assert ((w1 == np.array([38, 36, 34], np.uint8)).all(-1)).sum() > 200
