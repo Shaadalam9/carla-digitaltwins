@@ -4040,10 +4040,12 @@ def _continue_bike_lanes(roads: list[Road], by_id: dict[str, Road], max_steps: i
     A side of a road that has a biking lane hands a copy of it (same width, direction along the traffic) to the side
     it continues into across every road<->road link, and so on to the next junction (``max_steps`` roads at most),
     unless that side already has one. The copy goes right outside the outermost lane of the kinds that lie inside
-    the original (driving, plus parking where the original has parking inside it), before sidewalk/verge/shoulder.
+    the original (driving, plus parking where the original has parking inside it), before sidewalk/verge/shoulder,
+    and takes its width from that side's outer sidewalk as far as the sidewalk stays at the profile's minimum.
     -> stats: {"bike_lanes_continued": roads given a lane, "bike_lanes_continued_m": their length}."""
     done = 0
     metres = 0.0
+    min_walk = profiles.get().sidewalk.min_width
     work: list[tuple[Road, bool, int]] = []
     for r in roads:
         if r.junction_id is not None:
@@ -4081,6 +4083,15 @@ def _continue_bike_lanes(roads: list[Road], by_id: dict[str, Road], max_steps: i
             direction = src.direction if not flip else ("backward" if src.direction == "forward" else "forward")
             new = _clone_lane(src, id=0, direction=direction,
                               tags={**src.tags, "bike_lane_continued_from": r.id})
+            # the street keeps its width where the footway is wide enough: the cycle lane takes its width from the
+            # outer sidewalk down to the profile's minimum (EhvCentre: else the continued lanes widened the
+            # carriageway by 1,400 m2 and pushed the sidewalks out towards the facades)
+            walk = [l for l in nside[pos:] if l.type == "sidewalk"]
+            if walk:
+                take = min(new.width, max(0.0, walk[-1].width - min_walk))
+                if take > 0:
+                    walk[-1].width = round(walk[-1].width - take, 3)
+                    walk[-1].tags["narrowed_for_bike_lane_m"] = round(take, 3)
             nside = nside[:pos] + [new] + nside[pos:]
             other = _side_lanes(nb, not nright)
             nb.lanes = _renumber(nside if not nright else other, nside if nright else other)

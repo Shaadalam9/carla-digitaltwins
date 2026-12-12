@@ -108,12 +108,23 @@ def test_unit_flip_and_stop_at_junction():
     b.successor = RoadLink("road", "a", "end")
     b.predecessor = RoadLink("junction", "j1")
     c.predecessor = RoadLink("junction", "j1")
-    st = _continue_bike_lanes([a, b, c], {"a": a, "b": b, "c": c})
+    with profiles.use("nl_urban"):
+        st = _continue_bike_lanes([a, b, c], {"a": a, "b": b, "c": c})
+        min_walk = profiles.get().sidewalk.min_width
     assert st["bike_lanes_continued"] == 1
     bl = [l for l in b.lanes if l.type == "biking"]
     assert len(bl) == 1 and bl[0].id == 2 and bl[0].direction == "backward" and bl[0].width == 1.5
     assert [l.type for l in b.lanes_left()] == ["driving", "biking", "sidewalk"]
     assert not any(l.type == "biking" for l in c.lanes)
+    # the lane's width comes out of the 2 m sidewalk down to the profile's minimum; the rest widens the street
+    assert b.lanes_left()[-1].width == min(2.0, max(min_walk, 2.0 - 1.5))
+    # a wide sidewalk gives all of it: the street keeps its width
+    a, b = road("a", 0, 50, True), road("b", 100, 50, False)
+    b.lanes[1].width = 4.0
+    a.successor, b.successor = RoadLink("road", "b", "end"), RoadLink("road", "a", "end")
+    with profiles.use("nl_urban"):
+        _continue_bike_lanes([a, b], {"a": a, "b": b})
+    assert [l.width for l in b.lanes_left()] == [3.5, 1.5, 2.5]
 
 
 def _bike_dead_ends(xodr_text):
