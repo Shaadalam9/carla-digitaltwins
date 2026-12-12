@@ -42,6 +42,14 @@ STYLES = {
     "red_asphalt": {"rgb": (136, 62, 52), "spread": (0.05, 0.02), "joint": (0, 0, 0), "joint_m": 0.0,
                     "rough": 0.86, "bevel_m": 0.002, "unit_m": 0.1, "bond": "asphalt",
                     "mix": [((96, 88, 84), 0.10), ((160, 84, 70), 0.18), ((112, 48, 42), 0.22)]},
+    # Dutch footway tiles (stoeptegels, ~30 x 30 cm: 2/7 m so that the tile repeats seamlessly) and the light
+    # concrete edge band (opsluitband) between a cycle path and the footway (tools/cycle_paths.py, cycle77)
+    "tiles": {"rgb": (150, 148, 142), "spread": (0.06, 0.005), "joint": (108, 104, 96), "joint_m": 0.004,
+              "rough": 0.85, "bevel_m": 0.004, "unit_m": 2.0 / 7.0, "bond": "grid",
+              "mix": [((140, 138, 133), 0.25), ((158, 155, 148), 0.15)]},
+    "concrete_band": {"rgb": (176, 174, 168), "spread": (0.03, 0.0), "joint": (0, 0, 0), "joint_m": 0.0,
+                      "rough": 0.8, "bevel_m": 0.002, "unit_m": 0.1, "bond": "asphalt",
+                      "mix": [((160, 158, 152), 0.25), ((188, 186, 180), 0.15)]},
     "sett": {"rgb": (118, 116, 112), "spread": (0.14, 0.02), "joint": (78, 74, 66), "joint_m": 0.008,
              "rough": 0.7, "bevel_m": 0.018, "unit_m": 0.1, "bond": "courses",
              "mix": [((108, 110, 115), 0.25), ((124, 117, 108), 0.2)]},
@@ -128,6 +136,10 @@ def render(style: str, px: int = 2048, seed: int | None = None, tile_m: float = 
     x, y = np.meshgrid(t, t)
     if st["bond"] == "herringbone":
         a, b, vert, u, v, w, h = herringbone(x, y)
+    elif st["bond"] == "grid":
+        a, b = np.floor(x), np.floor(y)
+        vert, u, v = np.zeros(x.shape, bool), x - a, y - b
+        w, h = np.ones_like(x), np.ones_like(x)
     else:
         a, b, vert, u, v, w, h = courses(x, y, n_units, seed)
     a_w, b_w = np.mod(a, n_units), np.mod(b, n_units)       # the same stone on both sides of a tile edge

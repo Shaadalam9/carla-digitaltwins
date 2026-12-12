@@ -389,6 +389,13 @@ meshes):
   `twinPaving ... red_asphalt` so coupled-carla lays no red strips on top (they lay as slabs at wrong angles on
   EhvCentre). EhvCentre: 118 BGT paths and 24 biking lanes, 38,500 m2; TUeCampus 49 + 8, 26,300 m2; AmsterdamDam
   11 + 14, 3,100 m2.
+  A light concrete edge band (`concrete_band`, 0.12 m, an opsluitband) runs along every edge of the red that is not a
+  car lane, cut into the surface meshes beside it the same way: the ground beyond a cycle path was plain grey with no
+  edge, so walkers seemed to share the path and a sign on the real verge looked mid-walkway (Pavlo's review of
+  twin_eindhoven, 2026-12-12). EhvCentre 145 pieces, 4,800 m2 of meshes; TUeCampus 80, 2,500 m2. `--footway-tiles`
+  also paints the BGT's tiled footways (`voetpad`, open verharding) as 30 x 30 cm footway tiles (`tiles`); off by
+  default, as over a whole city they replace the pavements' own paving (EhvCentre 1,895 polygons, 380,000 m2 of
+  meshes, 11 min). `--no-edge-band` leaves the band out.
 - **far ring** (`tools/far_ring.py`): the real landscape around the twin out to the horizon (below).
 
 **TU/e campus landmarks** (TUeCampus, `tools/landmarks.py`), each from measured data plus published descriptions;

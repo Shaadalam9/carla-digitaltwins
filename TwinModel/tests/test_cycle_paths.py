@@ -111,3 +111,36 @@ def test_bgt_paths_never_paint_the_carriageway(tmp_path):
     cp.fetch_bgt = lambda *a, **k: [[[(10.0, -5.0), (14.0, -5.0), (14.0, 25.0), (10.0, 25.0), (10.0, -5.0)]]]
     rep = cp.apply(ue, "NL", tmp_path / "m.xodr", bgt=True, log=lambda *_: None, tex_px=64)
     assert abs(rep["painted_m2"]["drivable"] - 80.0) < 1.0      # the biking lane only, not the 4 m crossing strip
+
+
+def test_an_edge_band_and_footway_tiles_beside_the_red(tmp_path):
+    """The footway beside a Dutch cycle path is its own surface (cycle77): a light edge band along the red's edges
+    that are not a car lane, cut into the sidewalk meshes, and the BGT's tiled footways beyond it as footway tiles;
+    nothing of either on the carriageway."""
+    cp = _tool()
+    ue = _export(tmp_path)
+    man = json.loads((ue / "manifest.json").read_text())
+    bb = _square(ue / "meshes" / "T_walk.glb", 0, 0, 40, 4.99)          # the pavement beside the biking lane (y 5-7)
+    man["assets"].append({"file": "meshes/T_walk.glb", "asset": "T_walk", "layer": 0, "kind": "sidewalk",
+                          "material": "sidewalk", "semantic": "Sidewalk", "tile": [0, 0], "bbox_ue": bb})
+    (ue / "manifest.json").write_text(json.dumps(man))
+    # the regions: the band hugs the red's outer edge (y 4.88-5), not its edge on the car lane (y 7)
+    red, _ = cp.red_region([], tmp_path / "m.xodr", log=lambda *_: None)
+    walk = [[[(0.0, 1.0), (40.0, 1.0), (40.0, 4.95), (0.0, 4.95), (0.0, 1.0)]]]
+    band, foot = cp.footway_regions(walk, red, tmp_path / "m.xodr")
+    import shapely
+    along = band.intersection(shapely.box(0.5, -10, 39.5, 30))         # (the ends of a road that just stops get a cap)
+    assert along.bounds[1] > 4.85 and along.bounds[3] < 5.0 + 1e-6
+    assert abs(foot.area - 40.0 * (5.0 - cp.BAND_M - 1.0)) < 1.0 and foot.bounds[3] <= 5.0 - cp.BAND_M + 1e-6
+    # painted: the band on the sidewalk mesh, with its own texture; the red on the road as before
+    rep = cp.apply(ue, "NL", tmp_path / "m.xodr", bgt=False, log=lambda *_: None, tex_px=64)
+    assert "tiles" not in rep["footway"] or rep["footway"]["tiles"]["assets"] == 0      # tiles: only on request
+    man = json.loads((ue / "manifest.json").read_text())
+    eb = [a for a in man["assets"] if a.get("edge_band")]
+    assert len(eb) == 1 and eb[0]["kind"] == "sidewalk" and eb[0]["texture"] == cp.BAND_KEY
+    assert cp.BAND_KEY in man["textures"] and rep["footway"]["concrete_band"]["m2"] > 40 * 0.1
+    v = gltf_to_model(read_glb(ue / eb[0]["file"])["positions"])
+    assert v[:, 1].min() > 4.85 - 1e-6 and np.allclose(v[:, 2], 1.0)
+    assert cp.restore(ue)
+    man = json.loads((ue / "manifest.json").read_text())
+    assert not any(a.get("cycle_path") for a in man["assets"])

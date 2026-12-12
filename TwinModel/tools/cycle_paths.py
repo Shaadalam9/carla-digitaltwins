@@ -65,8 +65,10 @@ def _model_proj(man: dict) -> str:
     return re.sub(r"\s*\+geoidgrids=\S+|\s*\+vunits=\S+", "", man["geo_reference"])
 
 
-def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
-    """The BGT's closed-surface cycle paths over the twin's box: [ring, ...] in the model frame (cached)."""
+def fetch_bgt(man: dict, cache: Path, log=print, timeout=120, functie: str = "fietspad",
+              surface: str = "gesloten verharding") -> list:
+    """The BGT's road parts of one function and surface over the twin's box (default: the closed-surface cycle
+    paths): [ring, ...] in the model frame (cached)."""
     if cache.exists():
         data = json.loads(cache.read_text())
     else:
@@ -74,7 +76,7 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
         from pyproj import Transformer
         s, w, n, e = man["bbox_wgs84"]
         params = {"f": "json", "bbox": f"{w},{s},{e},{n}", "limit": 1000, "crs": "http://www.opengis.net/def/crs/EPSG/0/28992",
-                  "filter": "eind_registratie IS NULL AND functie = 'fietspad'", "filter-lang": "cql2-text"}
+                  "filter": f"eind_registratie IS NULL AND functie = '{functie}'", "filter-lang": "cql2-text"}
         url, feats = BGT_API, []
         while url:
             for attempt in range(4):
@@ -97,7 +99,7 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
             p, g = f.get("properties") or {}, f.get("geometry")
             if g is None or (p.get("relatieve_hoogteligging") or 0) != 0:
                 continue
-            if (p.get("fysiek_voorkomen") or "") != "gesloten verharding":
+            if (p.get("fysiek_voorkomen") or "") != surface:
                 continue
             polys = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]] \
                 if g["type"] == "Polygon" else []
@@ -109,7 +111,7 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
                 rings.append(out)
         data = {"version": 1, "fetched": time.strftime("%Y-%m-%d"), "source": BGT_CREDIT, "polygons": rings}
         cache.write_text(json.dumps(data, separators=(",", ":")))
-        log(f"cycle paths: BGT {len(rings)} closed-surface cycle path polygons fetched")
+        log(f"cycle paths: BGT {len(rings)} {functie} polygons ({surface}) fetched")
     from pyproj import Transformer
     tr = Transformer.from_crs("EPSG:4326", _model_proj(man), always_xy=True)
     out = []
@@ -123,6 +125,96 @@ def fetch_bgt(man: dict, cache: Path, log=print, timeout=120) -> list:
 
 
 CARRIAGEWAY_KINDS = ("drivable", "parking")
+
+# The footway beside a Dutch cycle path (cycle77, 2026-12-12): the ground beyond the red was plain grey, with no
+# edge between path and footway, so walkers seemed to share the path and a sign standing on the real verge looked
+# mid-walkway (Pavlo's review of twin_eindhoven; signals77: the E1 sign is 0.3 m past the red's outer edge). Now a
+# light concrete edge band (opsluitband) runs along every edge of the red that is not a car lane, cut into the
+# surface meshes like the red (never on the carriageway meshes). Optionally (--footway-tiles) the BGT's tiled
+# footways (wegdeel voetpad, open verharding) are painted as 30 x 30 cm footway tiles too.
+BAND_M = 0.12           # edge band width (an opsluitband is 10-12 cm)
+FOOT_KINDS = ("sidewalk", "island", "verge", "ground", "groundplane")
+FOOT_STYLE, BAND_STYLE = "tiles", "concrete_band"
+FOOT_KEY, BAND_KEY = f"paving_{FOOT_STYLE}", f"paving_{BAND_STYLE}"
+
+
+def footway_regions(walk_polys, red, xodr=None):
+    """(edge band, footway tiles) to paint beside the red region: the band BAND_M wide along the red's edges, the
+    tiles on the BGT footways beyond it; neither on the OpenDRIVE's car lanes. Either may be None."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    if red is None or red.is_empty:
+        return None, None
+    cars = None
+    if xodr:
+        road_list = xodrlanes.roads(xodr)
+        if road_list is not None:
+            cars = xodrlanes.lane_union(xodr, CAR_LANES, road_list=road_list)
+    halo = red.buffer(BAND_M, join_style=2)
+    band = halo.difference(red)
+    walk = []
+    for rings in walk_polys or []:
+        try:
+            p = Polygon(rings[0], rings[1:]).buffer(0)
+        except Exception:  # noqa: BLE001
+            continue
+        if not p.is_empty and p.area > 0.5:
+            walk.append(p)
+    foot = unary_union(walk).difference(halo) if walk else None
+    if cars is not None and not cars.is_empty:
+        cb = cars.buffer(0.02)
+        band = band.difference(cb)
+        foot = foot.difference(cb) if foot is not None else None
+    band = band.buffer(0) if band is not None and not band.is_empty else None
+    foot = foot.buffer(0) if foot is not None and not foot.is_empty else None
+    return band, foot
+
+
+def _paint_pass(ue, man, region, kinds, key, style, suffix, log, extra=None):
+    """Cut every surface mesh of `kinds` along `region` and give the pieces inside their own asset with texture `key`
+    (as the red is painted). Returns (new assets, m2 by kind)."""
+    import shapely
+    if region is None or region.is_empty:
+        return [], {}
+    shapely.prepare(region)
+    rx0, ry0, rx1, ry1 = region.bounds
+    new_assets, area = [], {}
+    for a in [a for a in man["assets"] if a["kind"] in kinds and not a.get("cycle_path")]:
+        bb = a.get("bbox_ue") or {}
+        if bb:
+            x0, x1 = bb["min"][0] / 100.0, bb["max"][0] / 100.0
+            y0, y1 = -bb["max"][1] / 100.0, -bb["min"][1] / 100.0
+            if x1 < rx0 or x0 > rx1 or y1 < ry0 or y0 > ry1 or not region.intersects(shapely.box(x0, y0, x1, y1)):
+                continue
+        g = read_glb(ue / a["file"])
+        f = g["faces"].astype(np.int64)
+        if len(f) == 0:
+            continue
+        v = gltf_to_model(g["positions"].astype(float))
+        nrm = gltf_to_model(g["normals"].astype(float))
+        uv = g["uvs"].astype(float)
+        rest, part, m2 = split_mesh(v, nrm, uv, f, region, prepared=True)
+        if len(part[2]) == 0:
+            continue
+        _backup(ue, a["file"])
+        asset = f"{a['asset']}_{suffix}"
+        rel = f"meshes/cycle/{asset}.glb"
+        (ue / rel).parent.mkdir(parents=True, exist_ok=True)
+        bbox = write_glb(ue / rel, asset, part[0], part[1], part[0][:, :2] / TILE_M, part[2], key)
+        new_assets.append({"file": rel, "asset": asset, "layer": a.get("layer", 0), "kind": a["kind"],
+                           "material": a.get("material", "road"), "semantic": a.get("semantic", "Sidewalk"),
+                           "tile": list(a.get("tile", [0, 0])), "vertices": int(len(part[0])),
+                           "triangles": int(len(part[2])), "bbox_ue": bbox, "texture": key, "surface": style,
+                           "cycle_path": True, **(extra or {}), "provenance": PROVENANCE})
+        rv, rn, ruv, rf = rest
+        if len(rf) == 0:
+            rv, rn, ruv, rf = v[:1].repeat(3, 0), nrm[:1].repeat(3, 0), uv[:1].repeat(3, 0), np.array([[0, 1, 2]])
+        tmp = ue / (a["file"] + ".tmp")
+        bbox = write_glb(tmp, a["asset"], rv, rn, ruv, rf, g["material"])
+        tmp.replace(ue / a["file"])
+        a.update(vertices=int(len(rv)), triangles=int(len(rf)), bbox_ue=bbox)
+        area[a["kind"]] = area.get(a["kind"], 0.0) + m2
+    return new_assets, area
 
 
 def red_region(bgt_polys, xodr=None, log=print, carriageway=False):
@@ -294,7 +386,8 @@ def restore(ue: Path) -> bool:
         shutil.rmtree(bk)
         # what later steps added to the manifest since the backup stays (road_paving.keep_later)
         from road_paving import keep_later
-        man = keep_later(json.loads(mp.read_text()), man, own=("cycle_paths",), own_textures=("paving_red",))
+        man = keep_later(json.loads(mp.read_text()), man, own=("cycle_paths",),
+                         own_textures=("paving_red", FOOT_KEY, BAND_KEY))
         man["assets"] = [a for a in man["assets"] if not a.get("cycle_path")]
         mp.write_text(json.dumps(man, indent=1))
     else:
@@ -304,7 +397,8 @@ def restore(ue: Path) -> bool:
     return True
 
 
-def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: int = 2048) -> dict:
+def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: int = 2048,
+          band: bool = True, tiles: bool = False) -> dict:
     ue = Path(ue)
     restore(ue)
     mp = ue / "manifest.json"
@@ -371,11 +465,31 @@ def apply(ue: Path, region: str = "NL", xodr=None, bgt=True, log=print, tex_px: 
         tmp.replace(ue / a["file"])           # a new file: never writes through a hard link into another export
         a.update(vertices=int(len(rv)), triangles=int(len(rf)), bbox_ue=bbox)
         area[a["kind"]] = area.get(a["kind"], 0.0) + m2
+    foot_report = {}
+    if (band or tiles) and new_assets:
+        walk = []
+        if tiles and bgt and region.upper() == "NL":
+            try:
+                walk = fetch_bgt(man, ue / "bgt_footway.json", log, functie="voetpad", surface="open verharding")
+            except Exception as exc:  # noqa: BLE001
+                log(f"cycle paths: BGT footways unavailable ({exc}); the edge band only")
+        band_reg, foot = footway_regions(walk, red, xodr)
+        for reg, key, style, suffix, extra in ((band_reg if band else None, BAND_KEY, BAND_STYLE, "eb",
+                                                {"edge_band": True}),
+                                               (foot if tiles else None, FOOT_KEY, FOOT_STYLE, "fw",
+                                                {"footway": True})):
+            got, m2 = _paint_pass(ue, man, reg, FOOT_KINDS, key, style, suffix, log, extra)
+            if got:
+                new_assets += got
+                man.setdefault("textures", {})[key] = paving_textures.write(style, ue / "textures", man["name"],
+                                                                           tex_px)
+            foot_report[style] = {"assets": len(got), "m2": round(sum(m2.values()), 1)}
+        foot_report["bgt_footways"] = len(walk)
     man["assets"].extend(new_assets)
     if new_assets:
         man.setdefault("textures", {})[KEY] = paving_textures.write(STYLE, ue / "textures", man["name"], tex_px)
     report = {"region": region, **where, "painted_m2": {k: round(x, 1) for k, x in sorted(area.items())},
-              "assets": len(new_assets), "seconds": round(time.time() - t0, 1)}
+              "assets": len(new_assets), "seconds": round(time.time() - t0, 1), "footway": foot_report}
     man["cycle_paths"] = {"version": 1, "report": report, "files": [x["file"] for x in new_assets],
                           "credit": [BGT_CREDIT] if where.get("bgt") else []}
     mp.write_text(json.dumps(man, indent=1))
@@ -413,6 +527,10 @@ def main(argv=None):
     ap.add_argument("--xodr", help="the level's OpenDRIVE (biking lanes in, car lanes out)")
     ap.add_argument("--xodr-out", help="write a copy of --xodr with red_asphalt in its twinPaving header")
     ap.add_argument("--no-bgt", action="store_true")
+    ap.add_argument("--no-edge-band", action="store_true", help="no concrete edge band along the red")
+    ap.add_argument("--footway-tiles", action="store_true",
+                    help="also paint the BGT's tiled footways (voetpad) as footway tiles (off: over a whole city they "
+                         "replace the pavements' own paving, EhvCentre 380,000 m2 of meshes, 11 min)")
     ap.add_argument("--restore", action="store_true")
     args = ap.parse_args(argv)
     ue = Path(args.ue)
@@ -421,7 +539,7 @@ def main(argv=None):
         return 0
     man = json.loads((ue / "manifest.json").read_text())
     region = (args.region or man.get("country") or "").upper()
-    rep = apply(ue, region, args.xodr, bgt=not args.no_bgt)
+    rep = apply(ue, region, args.xodr, bgt=not args.no_bgt, band=not args.no_edge_band, tiles=args.footway_tiles)
     if args.xodr and args.xodr_out and rep.get("assets"):
         print("twinPaving: " + mark_xodr(Path(args.xodr), Path(args.xodr_out)))
     return 0
