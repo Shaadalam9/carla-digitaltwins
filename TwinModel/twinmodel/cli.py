@@ -1278,6 +1278,17 @@ def bake_export(args: argparse.Namespace) -> int:
             water = None
         if water is not None and xodr.exists():
             W.write_userdata(xodr, water)      # the level's water for the simulator (roads untouched)
+    if getattr(args, "crossing_widths", "ortho") != "off":
+        # painted crossings as wide as on the aerial photo (twinmodel.crossingwidth); the OpenDRIVE is untouched
+        from . import crossingwidth
+        try:
+            cw = crossingwidth.apply_from_build(model, build_dir)
+        except Exception as exc:  # noqa: BLE001 - the profile's widths stay
+            log.warning("crossing widths from the ortho skipped: %s", exc)
+            cw = {"status": f"failed: {exc}"}
+        if cw.get("crossings"):
+            print(f"crossings: {cw['measured']} of {cw['crossings']} as wide as on the aerial photo, "
+                  f"{cw['dropped_duplicates']} duplicates dropped")
     m = export_ue(model, out, name=args.name, xodr_path=xodr if xodr.exists() else None,
                   tile_m=args.tile, buildings=not args.no_buildings, water=water)
     st = m["stats"]
@@ -1367,6 +1378,9 @@ def _build_parser() -> argparse.ArgumentParser:
     u.add_argument("--water-tile", default=None,
                    help="a coupled-carla port tile folder (tools/port_water.py: water_5m.npz, water.geojson)")
     u.add_argument("--cache", default=None, help="download cache (default <build_dir>/data)")
+    u.add_argument("--crossing-widths", choices=("ortho", "off"), default="ortho",
+                   help="painted crossings as wide as on the build's aerial photo (twinmodel.crossingwidth; "
+                        "default ortho) or the street profile's widths (off)")
     u.set_defaults(func=bake_export)
 
     sub.add_parser("validate", add_help=False,

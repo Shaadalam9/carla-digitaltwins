@@ -71,6 +71,17 @@ minimum (`lanegraph._continue_bike_lanes`), and the OpenDRIVE links biking lanes
 lanes inside them differ (parking on one piece). Biking lanes that stop at a road-to-road link: EhvCentre 13 -> 0,
 TUeCampus 3 -> 0, AmsterdamDam 12 -> 0.
 
+Outside the canyons the same map sets the carriageway's width (`lanegraph._street_area_carriageway`): where the BGT's
+carriageway (rijbaan plus the parkeervlakken touching it, measured across the road every 3 m) is wider than the
+twin's lanes, the extra width is parking bays along the kerbs, not raised pavement. Before, TUeCampus De Zaale (a
+10 m brick rijbaan with cars along both kerbs) had 7 m of lanes and grey pavement where the cars stand; now it has
+two 3.0 m lanes and two 2.0 m bays. Bays go along every kerb where the BGT draws parkeervlak; where it draws none,
+only on two-way 30 km/h streets of the kerb-parking classes without cycle lanes on the carriageway (checked on the
+aerial photos: elsewhere the extra was an advisory cycle lane, the buffer of a divided road's half, or a square). The
+driving lanes narrow to 3.0 m at most to fit a bay (`LaneRules.area_lane_floor`), bays are 1.8-2.5 m, the pavement
+keeps its width outside them, and the carriageway is moved onto the BGT's (up to 2.5 m). TUeCampus: 13 roads, EhvCentre
+25, AmsterdamDam 1 (2026-12-12). Twins get it at their next build (a re-bake).
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input
@@ -523,6 +534,15 @@ lines, `no`/`surface` and `crossing=unmarked` no paint. Untagged crossings follo
 dashes, since a Dutch zebra gives pedestrians priority. The manifest's `stats.crossing_paint` counts each pattern.
 Measured on the rb61 models (2026-12-12): EhvCentre 139 crossings, 38 zebra, 48 dashes, 27 dots, 26 none (white paint
 1,834 -> 695 m2); TUeCampus 76: 18 / 31 / 24 / 3; AmsterdamDam 101: 78 zebra; Zurich 252: 149 zebra, 103 none.
+
+**Crossings as wide as on the photo.** OSM rarely tags `crossing:width`, so a crossing used to be the profile's
+`crossing.width` (4 m in Japan). `bake-export` now measures each one on the build's own aerial photo
+(`twinmodel.crossingwidth`): the brightness of the walking line across offsets along the road, the band where it stays
+above halfway between the asphalt and the paint. The crossing is re-cut to that width over its own length, clipped to
+the road surface; crossings covered by another are dropped; unclear profiles keep their width (`--crossing-widths off`:
+the profile's widths). Tags `width_m`, `width_source=ortho`. ShibuyaCrossing (2026-12-12): 196 of 355 crossings
+measured, 26 duplicates dropped; the scramble's diagonal 4 -> 10 m, north leg 4 -> 9.75 m, west, east and south legs
+4 -> 6-7 m (GSI seamless photo, 0.25 m resampled).
 
 **PLATEAU's photo textures.** Where a PLATEAU city model has LoD 2 appearances (Shibuya 2023: 98 % of the
 surfaces), the textures are taken from the CityGML (`citygml.textures`, the images fetched from the zip by range
