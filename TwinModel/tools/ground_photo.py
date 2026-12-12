@@ -276,6 +276,15 @@ def set_uvs(out_dir: Path, asset, uv_fn):
     write_glb(path, asset["asset"], pos, nrm, uv_fn(pos), g["faces"].astype(np.int64), g["material"])
 
 
+def twin_lawn_geo(man: dict):
+    """The lawn's dry-patch share from the twin's place (ue/twin_materials.lawn_dryness), None without a geo
+    reference."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ue"))
+    import twin_materials as tm
+    ll = tm.proj_lat_lon(man.get("geo_reference"))
+    return tm.lawn_dryness(*ll) if ll else None
+
+
 def lawn_material(out: Path, src: dict) -> dict:
     """Copy the grass maps (tools/fetch_lawn_textures.files) into the export's textures/lawn and return the
     manifest's ``lawn_material`` entry (the bake imports the maps once and shares them between the tiles)."""
@@ -296,6 +305,10 @@ def lawn_material(out: Path, src: dict) -> dict:
     entry["macro"] = "textures/lawn/" + macro.name
     import paving_textures
     entry.update(paving_textures.paving_detail(d))
+    if all(k in src for k in flt.LOOK):      # round 77: the second grass and the worn ground
+        entry["look_scalars"] = {"Grass B Tile M": flt.LOOK_TILE_M["Grass001"],
+                                 "Wear Tile M": flt.LOOK_TILE_M["Ground003"]}
+        entry["look_providers"] = list(flt.LOOK_PROVIDERS)
     return entry
 
 
@@ -472,7 +485,16 @@ def main(argv=None):
     if not args.no_lawn:
         try:
             import fetch_lawn_textures as flt
-            grass = lawn_material(out, flt.fetch(session=session))
+            src = dict(flt.fetch(session=session))
+            try:
+                src.update(flt.fetch_look(session=session))
+            except Exception as exc:  # noqa: BLE001
+                print("lawn look maps unavailable (%s): the round-73 lawn" % exc)
+            grass = lawn_material(out, src)
+            ll = grass.get("look_scalars")
+            geo = twin_lawn_geo(man)
+            if ll is not None and geo:
+                ll["Lawn Dryness"] = geo
         except Exception as exc:  # noqa: BLE001
             print("lawn material unavailable (%s): the photo stays the lawn" % exc)
     tex_dir = out / "textures"
@@ -586,6 +608,7 @@ def main(argv=None):
     if grass is not None and textured:
         man["lawn_material"] = grass
         providers.append(grass["provider"])
+        providers += [p for p in grass.get("look_providers", ()) if p not in providers]
         if green and green[0]:
             providers += [p for p in green[2] if p not in providers]
     else:

@@ -234,7 +234,7 @@ def test_lawn_master_draws_the_paving_detail_when_the_export_has_it():
     import twin_materials as tm
     assert set(tm.PAVING_SHARED) == {"clinker_d", "clinker_n", "pavers_d", "pavers_n"}
     assert not set(tm.PAVING_SHARED) & set(tm.LAWN_SHARED)       # optional: an older export bakes without it
-    assert tm.LAWN_VERSION == "3"      # 3: asphalt (round 73)
+    assert tm.LAWN_VERSION == "4"      # 3: asphalt (round 73), 4: the lawn look (round 77)
     assert 0 < tm.PAVING_SCALARS["Paving Detail"] <= 1
     lawn_src = (UE / "twin_lawn.py").read_text()
     for pname, *_ in tm.PAVING_SHARED.values():
@@ -364,3 +364,83 @@ def test_lawn_master_draws_asphalt_where_the_ground_surface_says():
     assert "--surface" in fix and "set_material_instance_texture_parameter_value" in fix and "ASPHALT_SHARED" in fix
     gp = (Path(__file__).resolve().parents[1] / "tools" / "ground_photo.py").read_text()
     assert "ground_surface.build_into" in gp and "--no-surface" in gp
+
+
+def test_lawn_look_maps_are_fetched_once_per_asset(tmp_path):
+    """Round 77: the look's second grass (Grass001) and worn ground (Ground003), colour and DirectX normal each."""
+    flt = _tool("fetch_lawn_textures")
+    calls = []
+
+    def zip_of(asset):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for m in ("Color", "NormalDX", "NormalGL", "Roughness"):
+                z.writestr("%s_2K-JPG_%s.jpg" % (asset, m), b"\xff\xd8" + m.encode() * 600)
+        return buf.getvalue()
+
+    class Sess:
+        def get(self, url, headers=None, timeout=None):
+            calls.append(url)
+            asset = url.split("file=")[1].split("_")[0]
+
+            class R:
+                content = zip_of(asset)
+
+                def raise_for_status(self):
+                    pass
+            return R()
+    got = flt.fetch_look(tmp_path, session=Sess())
+    assert set(got) == {"albedo_b", "normal_b", "wear_d", "wear_n"}
+    assert got["wear_n"].name == "Ground003_2K_NormalDX.jpg" and got["normal_b"].read_bytes().startswith(b"\xff\xd8Normal")
+    assert sorted(calls) == ["https://ambientcg.com/get?file=Ground003_2K-JPG.zip",
+                             "https://ambientcg.com/get?file=Grass001_2K-JPG.zip"]
+    flt.fetch_look(tmp_path, session=Sess())
+    assert len(calls) == 2
+    from twinmodel import regions
+    for p in flt.LOOK_PROVIDERS:
+        assert regions.SOURCES[p][1] == "CC0 1.0"
+
+
+def test_ground_photo_adds_the_look_maps_and_their_credits(tmp_path):
+    flt = _tool("fetch_lawn_textures")
+    gpt = _tool("ground_photo")
+    src = tmp_path / "cache"
+    src.mkdir()
+    maps = {**flt.files(src), **flt.look_files(src)}
+    for p in maps.values():
+        p.write_bytes(b"\xff\xd8" + b"x" * 2000)
+    out = tmp_path / "ue"
+    (out / "textures").mkdir(parents=True)
+    e = gpt.lawn_material(out, maps)
+    for slot in ("albedo_b", "normal_b", "wear_d", "wear_n"):
+        assert (out / e[slot]).exists()
+    assert e["look_scalars"]["Grass B Tile M"] == 1.4 and set(e["look_providers"]) == set(flt.LOOK_PROVIDERS)
+    # the dry patches follow the place: Salamanca (Mediterranean) browner than Eindhoven
+    sal = gpt.twin_lawn_geo({"geo_reference": "+proj=tmerc +lat_0=40.96503 +lon_0=-5.66405 +k=1 +x_0=0"})
+    ehv = gpt.twin_lawn_geo({"geo_reference": "+proj=tmerc +lat_0=51.4416 +lon_0=5.4697 +k=1"})
+    assert sal > ehv and gpt.twin_lawn_geo({}) is None
+
+
+def test_lawn_look_parameters_and_climate():
+    sys.path.insert(0, str(UE))
+    import twin_materials as tm
+    assert set(tm.LOOK_SHARED) == {"albedo_b", "normal_b", "wear_d", "wear_n"}
+    assert not set(tm.LOOK_SHARED) & (set(tm.LAWN_SHARED) | set(tm.PAVING_SHARED) | set(tm.ASPHALT_SHARED))
+    assert tm.LOOK_SHARED["normal_b"][2] == "TC_NORMALMAP" and tm.LOOK_SHARED["wear_d"][1] is True
+    assert 0 < tm.LOOK_SCALARS["Lawn Value"] < 1 and tm.LOOK_SCALARS["Mask Sharpness"] > 1
+    assert tm.proj_lat_lon("+proj=tmerc +lat_0=35.6595 +lon_0=139.7005 +k=1") == (35.6595, 139.7005)
+    assert tm.proj_lat_lon("+proj=utm +zone=31") is None and tm.proj_lat_lon(None) is None
+    assert tm.lawn_dryness(40.965, -5.664) == 0.45            # Salamanca: dry summer
+    assert tm.lawn_dryness(37.77, -122.42) == 0.45            # San Francisco
+    assert tm.lawn_dryness(25.2, 55.27) == 0.6                # Dubai: arid
+    for lat, lon in ((51.44, 5.47), (35.66, 139.70), (40.75, -73.99), (60.17, 24.95), (47.38, 8.54)):
+        assert tm.lawn_dryness(lat, lon) == tm.DRYNESS_DEFAULT     # Eindhoven, Tokyo, NYC, Helsinki, Zurich
+    for s, w, n, e, dry in tm.DRY_CLIMATES:
+        assert s < n and w < e and 0 < dry < 1
+    src = (UE / "twin_lawn.py").read_text()
+    for pname in tm.LOOK_SCALARS:
+        assert '"%s"' % pname in src, pname
+    assert "look = all(k in texs for k in tm.LOOK_SHARED)" in src and "TMVM_MIP_BIAS" in src
+    assert "tm.LOOK_SHARED" in src and 'lm.get("look_scalars")' in src
+    fix = (UE / "twin_lawn_look.py").read_text()
+    assert "build_master" in fix and "LOOK_SHARED" in fix and "lawn_dryness" in fix and "--off" in fix

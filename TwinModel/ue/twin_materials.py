@@ -150,9 +150,10 @@ TEXTURED_SCALARS = {"Scale X": 1.0, "Scale Y": 1.0}
 # content (Carla/Static/*/Twins/<Name>, e.g. bake42's backup and the package jobs' level copies) takes it along.
 LAWN_DIR_FMT = "/Game/Carla/Static/Lawn/Twins/%s"
 LAWN_MASTER = "M_TwinLawn"
-LAWN_VERSION = "3"            # bump when the graph changes: the bake rebuilds a master with another version
+LAWN_VERSION = "4"            # bump when the graph changes: the bake rebuilds a master with another version
                               # (2: paving detail in the photo part, PAVING_SHARED; 2026-12-07)
                               # (3: asphalt where the tile's Ground Surface says so, ASPHALT_SHARED; 2026-12-08)
+                              # (4: the lawn look of round 77, LOOK_SHARED; 2026-12-12)
 LAWN_TEXTURE_PARAM = "Lawn Mask Tint"
 LAWN_SHARED = {  # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
     "albedo": ("Grass Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
@@ -191,6 +192,73 @@ ASPHALT_SHARED = {  # manifest lawn_material slot -> (texture object parameter, 
 }
 SURFACE_PARAM = "Ground Surface"
 TEXTURE_PARAMS["surface"] = SURFACE_PARAM
+# The lawn look of realism round 77 (look77, 2026-12-12; Pavlo on twin_salamanca: "texture of grass on the left is of
+# low quality"). Measured on r77l (coupled-carla tools/texture_audit.py): the twins' lawns rendered 1.2-2x brighter
+# than the photos' grass (sRGB luma 118-125 vs 62-102), with a third of their fine detail (|Laplacian| / luma 0.035
+# vs 0.11) and the tiling of one 1.6 m texture; the soft mask let the aerial photo's bluish shade through as cyan
+# blotches inside the lawns, and the segmenter read the pale far lawn as road. The look adds (ue/twin_lawn.py):
+#   * a second, darker and denser grass (ambientCG Grass001) mixed in by a 9 m macro noise, the turned, larger
+#     sample taking over with distance (no visible repeat far away), and a value/saturation grade;
+#   * dry patches whose amount follows the climate (lawn_dryness: dry-summer and arid places brown in patches);
+#   * worn ground (ambientCG Ground003: soil with sparse grass) along the lawn's edges (kerbs, paths, paving) and
+#     in shade holes inside a lawn, where the photo used to show through: the mask's own low mips say "lawn
+#     around here", so no export or mask changes are needed;
+#   * a sharper lawn edge (the mask's 0.35 m feather pushed towards 0/1).
+# Optional like the paving: a master without these maps keeps the round-73 graph.
+LOOK_SHARED = {     # manifest lawn_material slot -> (texture object parameter, sRGB, compression, sampler type)
+    "albedo_b": ("Grass B Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "normal_b": ("Grass B Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+    "wear_d": ("Wear Albedo", True, "TC_DEFAULT", "SAMPLERTYPE_COLOR"),
+    "wear_n": ("Wear Normal", False, "TC_NORMALMAP", "SAMPLERTYPE_NORMAL"),
+}
+# Grass B Tile M / Wear Tile M: the maps' size (ambientCG 1.4 m and 2.1 m); Grass B Share: share of the second grass;
+# Macro C M / Dry Patch M / Wear Noise M: sizes of the noise for the grass mix, the dry patches, the wear's breakup;
+# Lawn Value / Lawn Saturation: grade of the grass (linear value multiplier; 1 = as the maps); Lawn Dryness: share
+# of dry patches (lawn_dryness); Wear Amount: how much the edges wear; Far Start M / Far Range M: distance over which
+# the larger sample takes over; Fill Max Luma: photo linear luma below which a non-lawn pixel inside a lawn (shade)
+# is drawn as lawn or worn ground rather than the photo; Mask Sharpness: slope of the mask around 0.5.
+LOOK_SCALARS = {"Grass B Tile M": 1.4, "Grass B Share": 0.45, "Macro C M": 9.0, "Dry Patch M": 6.0,
+                "Wear Tile M": 2.1, "Wear Noise M": 3.0, "Lawn Value": 0.72, "Lawn Saturation": 1.1,
+                "Lawn Dryness": 0.12, "Wear Amount": 0.55, "Far Start M": 10.0, "Far Range M": 30.0,
+                "Fill Max Luma": 0.16, "Mask Sharpness": 2.0}
+# Climate classes for the dry patches (coarse boxes of Koppen's dry-summer Cs and arid B climates in the populated
+# areas; everything else temperate/humid): (south, west, north, east, dryness). A box list, not per place.
+DRY_CLIMATES = (
+    (30.0, -10.0, 45.5, 42.0, 0.45),       # Mediterranean basin (Iberia, southern France, Italy, Balkans' coast,
+                                           # Greece, Turkey's coasts, Levant)
+    (32.0, -124.5, 42.0, -117.0, 0.45),    # California
+    (-38.0, -73.5, -30.0, -70.0, 0.45),    # central Chile
+    (-35.0, 17.5, -31.0, 21.0, 0.45),      # Western Cape
+    (-36.0, 114.0, -30.0, 119.0, 0.45),    # south-west Australia
+    (-36.0, 136.0, -33.0, 140.0, 0.45),    # Adelaide
+    (15.0, -17.0, 32.0, 60.0, 0.6),        # Sahara, Arabia, Persian Gulf
+    (30.0, -117.0, 37.5, -103.0, 0.6),     # US south-west
+    (-32.0, 118.0, -20.0, 145.0, 0.6),     # interior Australia
+)
+DRYNESS_DEFAULT = 0.12      # a temperate lawn has a few yellow patches too
+
+
+def lawn_dryness(lat, lon):
+    """Share of dry patches in a twin's lawns from its latitude and longitude (DRY_CLIMATES' first box that holds it,
+    else DRYNESS_DEFAULT). Static: a level has no season (a lawn in a dry summer browns more than this)."""
+    for s, w, n, e, dry in DRY_CLIMATES:
+        if s <= lat <= n and w <= lon <= e:
+            return dry
+    return DRYNESS_DEFAULT
+
+
+def proj_lat_lon(proj):
+    """(lat, lon) of a PROJ string's +lat_0 / +lon_0 (a manifest's geo_reference, an OpenDRIVE geoReference), or
+    None."""
+    vals = {}
+    for tok in (proj or "").split():
+        if tok.startswith(("+lat_0=", "+lon_0=")):
+            k, v = tok[1:].split("=", 1)
+            try:
+                vals[k] = float(v)
+            except ValueError:
+                return None
+    return (vals["lat_0"], vals["lon_0"]) if len(vals) == 2 else None
 
 
 def is_lawn(entry):
