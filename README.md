@@ -368,6 +368,9 @@ meshes):
   (herringbone clinkers in the Netherlands, grey pavers elsewhere, setts), no overlay slabs. The road meshes are cut
   along the streets' outlines (a higher-class road keeps the junction): whole triangles by their centre left a
   sawtooth of red clinkers reaching into EhvCentre's junctions that read as red spilled over the carriageway.
+  A passage through a building (`tunnel=building_passage` or `covered=yes`, mapped on layer -1 only to pass under
+  the building) is paved on the street's level: read as layer -1, De Zaale's clinkers stopped at Atlas in a round
+  end cap and the passage stayed grey asphalt around a red half disc (twin_tue_campus, 2026-12-12).
 - **cycle** (`tools/cycle_paths.py`): red cycle paths in the surface itself (the Netherlands: the BGT's asphalt
   `fietspad` polygons and the OpenDRIVE's `biking` lanes, never on its car lanes; on the carriageway's own meshes only
   the biking lanes, as a BGT polygon reaching over a junction spilled red across it, 2026-11-29): every surface mesh is cut along

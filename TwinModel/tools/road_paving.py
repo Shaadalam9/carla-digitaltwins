@@ -99,8 +99,20 @@ def car_roads(data: dict, to_xy, region: str) -> list:
         rank, dh = CAR_ROADS[hw]
         line = LineString([to_xy(p["lat"], p["lon"]) for p in e["geometry"]])
         out.append({"id": e["id"], "line": line, "style": style_of(t, region), "rank": rank,
-                    "half": half_width(t, dh), "layer": int(osm_detail._num(t.get("layer"), 0))})
+                    "half": half_width(t, dh), "layer": street_layer(t)})
     return out
+
+
+def street_layer(tags: dict) -> int:
+    """The OSM layer of a way as the road meshes have it: a passage through a building (tunnel=building_passage,
+    covered=yes) is mapped on layer -1 only to pass under the building, but it lies at street level, on the same
+    road mesh as the street it continues. Read as layer -1, De Zaale's paving stopped at the passage under Atlas in a
+    round end cap, and the rest of the passage's road stayed grey asphalt around a red half disc
+    (twin_tue_campus, 2026-12-12)."""
+    layer = int(osm_detail._num(tags.get("layer"), 0))
+    if layer < 0 and (tags.get("tunnel") == "building_passage" or tags.get("covered") == "yes"):
+        return 0
+    return layer
 
 
 def style_regions(roads: list, layer: int, reach: float = 12.0) -> dict:

@@ -71,3 +71,22 @@ def test_paved_regions_stop_at_the_main_road():
     cl = reg["clinker"]
     assert cl.contains(Point(0, 20)) and not cl.contains(Point(0, 2)) and not cl.contains(Point(10, 1))
     assert cl.bounds[1] >= 4.9                                 # starts at the main road's edge (+0.5 m)
+
+
+def test_a_paved_building_passage_continues_the_street_on_its_level():
+    # twin_tue_campus (2026-12-12): De Zaale under Atlas is mapped as layer -1 tunnel=building_passage; its paving
+    # stopped at the layer 0 street's round end cap and the passage's road stayed grey around a red half disc
+    from shapely.geometry import Point
+    assert road_paving.street_layer({"layer": "-1", "tunnel": "building_passage"}) == 0
+    assert road_paving.street_layer({"layer": "-1", "covered": "yes"}) == 0
+    assert road_paving.street_layer({"layer": "-1", "tunnel": "yes"}) == -1
+    assert road_paving.street_layer({"layer": "1", "bridge": "yes"}) == 1
+    data = {"elements": [
+        {"type": "way", "id": 1, "tags": {"highway": "unclassified", "surface": "paving_stones"},
+         "geometry": [{"lat": 0.0, "lon": -20.0}, {"lat": 0.0, "lon": 0.0}]},
+        {"type": "way", "id": 2, "tags": {"highway": "unclassified", "surface": "paving_stones", "layer": "-1",
+                                          "tunnel": "building_passage"},
+         "geometry": [{"lat": 0.0, "lon": 0.0}, {"lat": 0.0, "lon": 20.0}]}]}
+    roads = road_paving.car_roads(data, lambda lat, lon: (lon, lat), "NL")
+    cl = road_paving.style_regions(roads, 0)["clinker"]
+    assert all(cl.contains(Point(x, y)) for x in (2.0, 5.0, 10.0, 18.0) for y in (-3.0, 0.0, 3.0))
