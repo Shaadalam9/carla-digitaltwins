@@ -2310,6 +2310,11 @@ def build_lanegraph(osm: OsmData, frame: LocalFrame, bbox: tuple[float, float, f
     stats["sliver_junction_merges"] = n_sliver_merges
     stats["slivers_absorbed"] = n_sliver_absorbed
 
+    # 7f-bis. biking lanes continue across road<->road links to the next junction (no cycle lane that stops
+    #     against the next road's sidewalk, see _continue_bike_lanes); before 7g, so pieces that differed only
+    #     by the lane can merge
+    stats.update(_continue_bike_lanes(roads, by_id))
+
     # 7g. non-junction roads shorter than P.junction.short_road_m merge into the road-linked neighbour
     #     they continue when the lane configuration matches
     n_short = 0
@@ -4018,6 +4023,73 @@ def _sidewalk_widths_from_footways(roads: list[Road], fw: _FootwayIndex) -> dict
 
 
 # --------------------------------------------------------------------------- street canyon
+
+def _side_lanes(road: Road, right: bool) -> list[Lane]:
+    return road.lanes_right() if right else road.lanes_left()
+
+
+def _continue_bike_lanes(roads: list[Road], by_id: dict[str, Road], max_steps: int = 50) -> dict[str, Any]:
+    """Biking lanes run on to the next junction (cycle77, 2026-12-12).
+
+    OSM often tags ``cycleway:<side>=lane`` on one piece of a street only (the way is split where a tag changes, a
+    bridge starts or a cycle track branches off). Each piece becomes a road, linked road<->road at the split, and the
+    piece without the tag had no biking lane there: the biking lane stopped dead against the next road's sidewalk
+    (the EhvCentre Parklaan, road 82 -> 344: the red lane ran into the paving and SUMO's cyclists, whose lane had no
+    successor, rode the carriageway). Dutch cycle lanes do not end mid-block; they lead to the next junction or path.
+
+    A side of a road that has a biking lane hands a copy of it (same width, direction along the traffic) to the side
+    it continues into across every road<->road link, and so on to the next junction (``max_steps`` roads at most),
+    unless that side already has one. The copy goes right outside the outermost lane of the kinds that lie inside
+    the original (driving, plus parking where the original has parking inside it), before sidewalk/verge/shoulder.
+    -> stats: {"bike_lanes_continued": roads given a lane, "bike_lanes_continued_m": their length}."""
+    done = 0
+    metres = 0.0
+    work: list[tuple[Road, bool, int]] = []
+    for r in roads:
+        if r.junction_id is not None:
+            continue
+        for right in (True, False):
+            if any(l.type == "biking" for l in _side_lanes(r, right)):
+                work.append((r, right, 0))
+    while work:
+        r, right, steps = work.pop()
+        side = _side_lanes(r, right)
+        bikes = [l for l in side if l.type == "biking"]
+        if not bikes or steps >= max_steps:
+            continue
+        src = bikes[0]
+        inside = {l.type for l in side[:side.index(src)]}
+        for link, end in ((r.predecessor, "start"), (r.successor, "end")):
+            if link is None or link.element != "road" or link.id not in by_id:
+                continue
+            nb = by_id[link.id]
+            if nb.junction_id is not None:
+                continue
+            contact = link.contact or ("start" if end == "end" else "end")
+            flip = contact == end            # end->end or start->start: the other road runs the other way
+            nright = right != flip
+            nside = _side_lanes(nb, nright)
+            if any(l.type == "biking" for l in nside):
+                continue
+            kinds = {"driving"} | ({"parking"} if "parking" in inside else set())
+            pos = 0
+            for i, l in enumerate(nside):
+                if l.type in kinds:
+                    pos = i + 1
+            if pos == 0 and not any(l.type == "driving" for l in nb.lanes):
+                continue
+            direction = src.direction if not flip else ("backward" if src.direction == "forward" else "forward")
+            new = _clone_lane(src, id=0, direction=direction,
+                              tags={**src.tags, "bike_lane_continued_from": r.id})
+            nside = nside[:pos] + [new] + nside[pos:]
+            other = _side_lanes(nb, not nright)
+            nb.lanes = _renumber(nside if not nright else other, nside if nright else other)
+            nb.tags["bike_lane_continued"] = True
+            done += 1
+            metres += nb.length
+            work.append((nb, nright, steps + 1))
+    return {"bike_lanes_continued": done, "bike_lanes_continued_m": round(metres, 1)}
+
 
 def _clone_lane(l: Lane, **kw) -> Lane:
     d = dict(id=l.id, type=l.type, width=l.width, direction=l.direction, marking=l.marking,

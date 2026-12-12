@@ -488,9 +488,13 @@ def _lane_links(model: TwinModel, road: Road) -> dict[int, dict[str, int]]:
                           if lane.type == "driving" else None)
             nearest = _nearest_lane(ends[my_ids[lane.id]][0], other, other_contact, lane.type,
                                     want_right=want_right)
-            if nearest is None and lane.type == "driving" and not lane.tags.get("aux"):
+            if nearest is None and lane.type in ("driving", "biking") and not lane.tags.get("aux"):
                 # (an auxiliary lane is fed by its ramp, or ends in the lane beside it: never
-                # by the ordinal fallback, which would declare a through lane its origin)
+                # by the ordinal fallback, which would declare a through lane its origin). Biking lanes
+                # too (cycle77, 2026-12-12): two pieces of a street that both have a cycle lane on one
+                # side, with different lanes inside it (parking, a second driving lane), put the two
+                # lane centres more than 1.5 m apart, and the lane stopped at the link (EhvCentre
+                # Kanaalstraat, Vestdijk, Kerkstraat/Achterom)
                 nearest = _ordinal_lane(road, lane, contact, other, other_contact)
                 if nearest is not None:
                     log.debug("road %s lane %d -> %s lane %d by ordinal match (lane counts differ)",
