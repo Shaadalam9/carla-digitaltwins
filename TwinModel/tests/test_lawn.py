@@ -392,8 +392,8 @@ def test_lawn_look_maps_are_fetched_once_per_asset(tmp_path):
     got = flt.fetch_look(tmp_path, session=Sess())
     assert set(got) == {"albedo_b", "normal_b", "wear_d", "wear_n"}
     assert got["wear_n"].name == "Ground003_2K_NormalDX.jpg" and got["normal_b"].read_bytes().startswith(b"\xff\xd8Normal")
-    assert sorted(calls) == ["https://ambientcg.com/get?file=Ground003_2K-JPG.zip",
-                             "https://ambientcg.com/get?file=Grass001_2K-JPG.zip"]
+    assert sorted(calls) == ["https://ambientcg.com/get?file=Grass001_2K-JPG.zip",
+                             "https://ambientcg.com/get?file=Ground003_2K-JPG.zip"]
     flt.fetch_look(tmp_path, session=Sess())
     assert len(calls) == 2
     from twinmodel import regions
