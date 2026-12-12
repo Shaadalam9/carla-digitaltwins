@@ -63,6 +63,7 @@ from shapely.affinity import affine_transform  # noqa: E402
 from shapely.strtree import STRtree  # noqa: E402
 
 from twinmodel.export.ue import _curb_band_uv, _tile_index, gltf_to_model, read_glb, write_glb  # noqa: E402
+from twinmodel import xodrlanes  # noqa: E402
 
 RES = 0.2              # m per grid cell
 REACH = 2.5            # m: a gap has road or pavement on two opposite sides within this distance
@@ -908,6 +909,20 @@ def lane_ridges(ue: Path, man: dict, xodr, fix=True, log=print) -> dict:
                     drop.setdefault(int(owner[t, 0]), set()).add(int(owner[t, 1]))
     for i in list(drop):         # the whole sliver: thin raised triangles joined to the crossed ones (3 m at most)
         drop[i] = _grow_sliver(ue, man["assets"][i], drop[i])
+    # strips thinner than the centre line's samples, crossed by a wheel track (surface_check.ridges); grown only
+    # inside the lanes, so the pavement beside the road keeps its own thin triangles
+    kinds = np.array([man["assets"][i]["kind"] for i in owner[:, 0]])
+    strips = sc.ridges(surf, kinds, sc.lane_lines(xodr))
+    if strips:
+        lanes = xodrlanes.lane_union(xodr, sc.LANE_TYPES)
+        inside = lanes.buffer(0.2) if lanes is not None else None
+        seeds = {}
+        for d in strips:
+            for t in d["tris"]:
+                seeds.setdefault(int(owner[t, 0]), set()).add(int(owner[t, 1]))
+        for i, fs in seeds.items():
+            drop[i] = drop.get(i, set()) | _grow_sliver(ue, man["assets"][i], fs, within=inside,
+                                                        thin_max=sc.SLIVER_RUN)
     n = sum(len(v) for v in drop.values())
     walls = _sliver_walls(ue, man, drop) if drop else {}
     if fix:
@@ -967,9 +982,11 @@ def _sliver_walls(ue: Path, man: dict, drop: dict, tol=0.05) -> dict:
     return out
 
 
-def _grow_sliver(ue: Path, a: dict, seeds: set, reach=3.0, tol=0.01) -> set:
+def _grow_sliver(ue: Path, a: dict, seeds: set, reach=3.0, tol=0.01, within=None, thin_max=None) -> set:
     """``seeds`` (face indices of asset ``a``) and the thin triangles joined to them (a shared corner within ``tol``
-    m) at their height (``RISE``), within ``reach`` m of a seed: the rest of a sliver a lane crossed only in part."""
+    m) at their height (``RISE``), within ``reach`` m of a seed: the rest of a sliver a lane crossed only in part.
+    ``within``: a plan area the grown triangles' centres lie in; ``thin_max``: their narrowest height at most
+    this (m; default surface_check.BAR)."""
     import surface_check as sc
     g = read_glb(ue / a["file"])
     f = g["faces"].astype(np.int64)
@@ -977,7 +994,10 @@ def _grow_sliver(ue: Path, a: dict, seeds: set, reach=3.0, tol=0.01) -> set:
     p = v[f]
     e = np.roll(p[:, :, :2], -1, axis=1) - p[:, :, :2]
     area2 = np.abs(e[:, 0, 0] * e[:, 1, 1] - e[:, 0, 1] * e[:, 1, 0])
-    thin = area2 / np.maximum(np.hypot(e[..., 0], e[..., 1]).max(axis=1), 1e-9) <= sc.BAR
+    thin = area2 / np.maximum(np.hypot(e[..., 0], e[..., 1]).max(axis=1), 1e-9) <= (thin_max or sc.BAR)
+    if within is not None:
+        c = p[:, :, :2].mean(axis=1)
+        thin &= shapely.contains_xy(within, c[:, 0], c[:, 1])
     key = np.round(v / tol).astype(np.int64)
     corner = {}
     for fi, tri in enumerate(f):

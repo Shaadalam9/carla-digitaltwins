@@ -13,6 +13,11 @@ Generic, read-only (no per-place numbers); exit code 1 when it finds a defect. W
   when it stands more than ``JUMP`` m out of the lane's surface there (a 15 cm kerb face across De Zaale under Atlas,
   twin_tue_campus 2026-11-29). Points where the lane has no surface at all within ``OFF`` m of its height are
   counted as holes (tools/surface_gaps.py's business), not as steps.
+* **Ridges across the wheel tracks.** A strip thinner than the samples is missed by that walk: the lane's centre and
+  ``TRACKS`` m to either side are swept every ``FINE`` m wherever they cross a ground, pavement or verge triangle,
+  and a rise of more than ``JUMP`` m on thin triangles that comes back down within ``SLIVER_RUN`` m is a **ridge**
+  (the old end pavement of De Zaale left under Atlas as 15 cm high, 1-5 cm wide strips broken where the centre
+  lines run; cars jumped 30 cm there, twin_tue_campus 2026-12-12).
 * **Plates over steps.** Every tread and landing of the export's steps (tools/osm_detail.py) is sampled every
   ``STEP`` m; a surface lying more than ``JUMP`` and at most ``PLATE_MAX`` m above it (another flight's landing, a gap
   patch, raised ground) covers it: a plate on the steps (Atlas's north entrance: a landing turned over the top
@@ -54,6 +59,11 @@ LANE_TYPES = ("driving", "bidirectional", "bus", "taxi", "entry", "exit", "onRam
 SURFACE = ("drivable", "parking", "crossing", "sidewalk", "island", "median", "verge", "ground")
 NOT_SOLID = ("building_3dbag", "building", "roof", "boundary", "groundplane", "marking_white", "marking_yellow")
 STEEP_NZ = 0.5
+TRACKS = (-0.8, -0.4, 0.0, 0.4, 0.8)   # m off a lane's centre line: its centre and the wheel tracks of cars and vans
+FINE = 0.01         # m between samples across a raised strip a track crosses
+SLIVER_RUN = 0.5    # m: a raised strip a wheel track crosses within this (thin triangles only) is a sliver
+RIDGE_KINDS = ("ground", "sidewalk", "verge")    # raised kinds that never belong on a lane (islands/medians may)
+STRAY_MAX = 0.6     # m: higher than this is a wall, not a leftover strip
 
 
 def _tris(ue: Path, a: dict) -> np.ndarray:
@@ -134,6 +144,27 @@ class Surface:
             if dd < best[p]:
                 best[p], out[p] = dd, zz
         return out
+
+    def top(self, pts, zref, off=OFF):
+        """Per point the highest surface within off of zref (what a wheel rolls on) and its triangle, NaN/-1."""
+        z_out = np.full(len(pts), np.nan)
+        t_out = np.full(len(pts), -1, int)
+        pi, ti, z = self.pairs(pts)
+        ok = np.isfinite(z) & (np.abs(z - zref[pi]) <= off)
+        pi, ti, z = pi[ok], ti[ok], z[ok]
+        if len(pi):
+            o = np.lexsort((z, pi))
+            last = np.r_[pi[o][1:] != pi[o][:-1], True]
+            z_out[pi[o][last]] = z[o][last]
+            t_out[pi[o][last]] = ti[o][last]
+        return z_out, t_out
+
+
+def _thin(t):
+    """Each triangle's narrowest plan height (twice its area over its longest side), m."""
+    e = np.roll(t[:, :, :2], -1, axis=1) - t[:, :, :2]
+    area2 = np.abs(e[:, 0, 0] * e[:, 1, 1] - e[:, 0, 1] * e[:, 1, 0])
+    return area2 / np.maximum(np.hypot(e[..., 0], e[..., 1]).max(axis=1), 1e-9)
 
 
 # --------------------------------------------------------------------------- lanes
@@ -230,6 +261,73 @@ def lane_jumps(surf: Surface, lines):
                 found.append({"kind": "step", "x": float(xy[i, 0]), "y": float(xy[i, 1]), "dz": round(float(dz[i]), 3),
                               "road": road, "lane": lane})
     return found, holes, total
+
+
+def track_lines(lines, offsets=TRACKS):
+    """Each lane centre line moved sideways by each offset (m, + to the left): [(road, lane, offset, xy, z)]."""
+    out = []
+    for road, lane, xy, zr in lines:
+        if len(xy) < 2:
+            continue
+        d = np.gradient(xy, axis=0)
+        d /= np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+        nrm = np.column_stack([-d[:, 1], d[:, 0]])
+        for off in offsets:
+            out.append((road, lane, off, xy + nrm * off, zr))
+    return out
+
+
+def ridges(surf: Surface, kinds, lines, rise=JUMP, offsets=TRACKS):
+    """Raised strips of ``RIDGE_KINDS`` triangles across the lanes that a wheel track crosses: up more than ``rise``
+    and back down within ``SLIVER_RUN`` m, every triangle there thin (a leftover strip of pavement or ground at a
+    joint between two road meshes, a few cm wide: thinner than the centre line's samples, so only a sweep of the
+    wheel tracks at ``FINE`` m finds it; twin_tue_campus under Atlas, 2026-12-12: cars jumped 30 cm). ``kinds`` is
+    each surface triangle's asset kind. [{kind ridge, x, y, dz, width, road, lane, track, tris: set}]."""
+    cand = np.nonzero(np.isin(kinds, RIDGE_KINDS))[0]
+    if not len(cand):
+        return []
+    thin = _thin(surf.tris)
+    ctree = STRtree(shapely.polygons(surf.tris[cand][:, :, :2]))
+    found = []
+    for road, lane, off, xy, zr in track_lines(lines, offsets):
+        segs = shapely.linestrings(np.stack([xy[:-1], xy[1:]], 1))
+        si, _ci = ctree.query(segs, predicate="intersects")
+        if not len(si):
+            continue
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
+        done = -1.0
+        for k in np.unique(si):
+            if s[k] < done:
+                continue
+            a, b = xy[k], xy[k + 1]
+            d = (b - a) / max(float(np.hypot(*(b - a))), 1e-9)
+            u = np.arange(-SLIVER_RUN - 0.3, float(np.hypot(*(b - a))) + SLIVER_RUN + 0.3, FINE)
+            pts = a + u[:, None] * d
+            zq = np.interp(s[k] + u, s, zr)
+            z, t = surf.top(pts, zq)
+            done = s[k] + u[-1] - 0.3
+            ok = np.isfinite(z)
+            if ok.sum() < len(z) * 0.8:
+                continue
+            ends = ok & ((u < u[0] + 0.3) | (u > u[-1] - 0.3))
+            if ends.sum() < 5:
+                continue
+            base = float(np.median(z[ends]))
+            up = ok & (z > base + rise)
+            if not up.any() or up[0] or up[-1]:
+                continue
+            idx = np.nonzero(up)[0]
+            run = (idx[-1] - idx[0] + 1) * FINE
+            tris = set(t[idx].tolist())
+            if run > SLIVER_RUN or not all(kinds[i] in RIDGE_KINDS and thin[i] <= SLIVER_RUN for i in tris):
+                continue
+            h = float(z[idx].max() - base)
+            if h > STRAY_MAX:
+                continue
+            m = pts[idx].mean(axis=0)
+            found.append({"kind": "ridge", "x": float(m[0]), "y": float(m[1]), "dz": round(h, 3),
+                          "width": round(run, 3), "road": road, "lane": lane, "track": off, "tris": tris})
+    return found
 
 
 def lane_walls(surf: Surface, steep, steep_src, lines):
@@ -369,13 +467,17 @@ def check(ue: Path, xodr: Path | None, log=print) -> dict:
     t0 = time.time()
     up, up_src, steep, steep_src, steps = load(ue, man)
     surf = Surface(up)
+    kind_of = {a["asset"]: a["kind"] for a in man["assets"]}
+    up_kind = np.array([kind_of.get(n, "") for n in up_src]) if len(up_src) else np.zeros(0, str)
     rep = {"name": man.get("name"), "export": str(ue), "xodr": str(xodr) if xodr else None}
     defects = []
     if xodr and Path(xodr).exists():
         lines = lane_lines(xodr)
         jumps, holes, total = lane_jumps(surf, lines)
         walls = lane_walls(surf, steep, steep_src, lines)
-        defects += jumps + walls
+        strips = [dict({k: v for k, v in d.items() if k != "tris"},
+                       asset=",".join(sorted({str(up_src[t]) for t in d["tris"]}))) for d in ridges(surf, up_kind, lines)]
+        defects += jumps + walls + strips
         rep["lane_samples"] = total
         rep["lane_km"] = round(total * STEP / 1000.0, 1)
         rep["lane_holes"] = holes

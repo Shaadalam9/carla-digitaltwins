@@ -198,3 +198,35 @@ def test_a_second_osm_way_over_the_same_flight_is_left_out():
     meshes = {"steps": Mesh(), "rail": Mesh()}
     _floor, st = osm_detail.flights(osm, _Flat(), [], meshes, log=lambda *a: None)
     assert st["flights"] == 2 and st["overlapping"] == 1
+
+
+def test_a_strip_thinner_than_the_samples_that_misses_the_centre_line_is_found_and_removed(tmp_path):
+    # twin_tue_campus under Atlas (2026-12-12): the road's old end pavement left as 4 cm wide kerb-high strips across
+    # the road, broken where the lane centre lines run, so the centre-line walk never stepped on them; the wheel
+    # tracks hit them and cars jumped 30 cm. The pavement beside the road (y > 3.5) is real and stays.
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 3.5, 16.26), ("sidewalk", -20, 20, 3.5, 5.5, 16.41)],
+                 ground_z=15.9)
+    v, f = [], []
+    for y0, y1 in ((-3.5, -2.2), (-1.2, 1.2), (2.2, 3.5)):      # gaps at the lane centres y = +-1.75
+        n = len(v)
+        v += [[0.31, y0, 16.41], [0.35, y0, 16.41], [0.35, y1, 16.41], [0.31, y1, 16.41]]
+        f += [[n, n + 1, n + 2], [n, n + 2, n + 3]]
+    _add(ue, "sidewalk", "T_strip", v, f)
+    xodr = _xodr(tmp_path)
+    rep = surface_check.check(ue, xodr, log=lambda *a: None)
+    strips = [d for d in rep["defects"] if d["kind"] == "ridge"]
+    assert strips and all(abs(d["x"] - 0.33) < 0.05 and abs(d["dz"] - 0.15) < 0.01 for d in strips)
+    assert not [d for d in rep["defects"] if d["kind"] in ("bar", "step")]     # the centre line saw nothing
+    out = surface_gaps.apply(ue, log=lambda *a: None, xodr=xodr)
+    assert out["lane_ridges"]["triangles"] == 6
+    assert _tri_count(ue, "T_strip") == 0 and _tri_count(ue, "T_sidewalk_1") == 2
+    rep2 = surface_check.check(ue, xodr, log=lambda *a: None)
+    assert not [d for d in rep2["defects"] if d["kind"] in ("ridge", "bar", "step", "wall")]
+
+
+def test_a_pavement_corner_a_wheel_track_clips_is_not_a_strip(tmp_path):
+    # a wide pavement the outer track runs onto and off again over 2 m: a real kerb, not a leftover strip
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 3.5, 16.26), ("sidewalk", -1, 1, 2.2, 5.5, 16.41)],
+                 ground_z=15.9)
+    rep = surface_check.check(ue, _xodr(tmp_path), log=lambda *a: None)
+    assert not [d for d in rep["defects"] if d["kind"] == "ridge"]

@@ -351,11 +351,17 @@ meshes):
   which cars drove over (twin_tue_campus, 2026-11-29). With the level's OpenDRIVE (`--xodr`, as `twin` passes it), a
   thin kerb-high sliver of ground or pavement that a drivable lane's centre line crosses (up and back down within
   1.5 m: a wedge left between two road meshes at a joint) is taken out first, so the passes close it with the road.
+  So is a strip thinner than that walk's 10 cm samples that a wheel track crosses (the lane's centre and 0.4 m and
+  0.8 m to either side, swept every 1 cm): up more than 3 cm and back down within 0.5 m on thin triangles of ground,
+  pavement or verge, grown only inside the lanes. Under Atlas the old end pavement of De Zaale stayed as 15 cm high,
+  1-5 cm wide strips across the road, broken just where the lane centre lines run, and every car jumped 25-37 cm
+  there (twin_tue_campus at 4 s, 2026-12-12; a 2 mm step at the passage's joint does nothing, measured on CARLA 1.0).
   The export's files are kept in `gaps_backup/` and put back on a re-run.
 - **check** (`tools/surface_check.py <ue> --xodr <level>.xodr`, read-only): walks every drivable lane's centre line
   every 10 cm on the export's surfaces (what the bake turns into the road and its collision) and reports **bars**
   (up and back down within 1.5 m), **steps** (more than 3 cm beyond a 15 % grade), **walls** (a steep face the lane
-  crosses standing more than 3 cm out of it), and on the steps **plates** (a landing or patch lying on a tread) and
+  crosses standing more than 3 cm out of it), **ridges** (a kerb-high strip of ground or pavement a wheel track
+  crosses within 0.5 m, swept every 1 cm), and on the steps **plates** (a landing or patch lying on a tread) and
   **buried** treads (the export's ground over a flight's lower steps); exit code 1 on a defect other than buried.
   Results of 2026-11-29 for every twin: below the TU/e landmarks.
 - **paving** (`tools/road_paving.py`): brick and sett streets (OSM `surface`) paved in the road surface itself
@@ -394,6 +400,11 @@ plates 4 -> 0; HelsinkiSenate bars 14 -> 7, walls 26 -> 18, plates 61 -> 5; Zuri
 plates 21 -> 2. What is left has other causes: bridge decks meeting the road with a step (AmsterdamDam), junction
 surfaces steeper than 15 % on hills (HelsinkiSenate), grade-separation ramps, lanes whose centre line runs over a
 kerb (the OpenDRIVE and the meshes disagree there).
+
+**Ridges, 2026-12-12** (the wheel-track sweep; exports of 2026-12-05, before -> after the gaps step): TUeCampus 20 -> 0
+(walls 7 -> 4), EhvCentre 33 -> 2, EhvCity 1,198 -> 0, AmsterdamDam 20 -> 2, SalamancaPlaza 4 -> 1, ShibuyaCrossing
+13 -> 0, NycMidtown 7 -> 1, HelsinkiSenate 4 -> 0, ZurichHB 13 -> 0, DelftCentre 15 -> 0. Each was 1-13 cm wide and
+14-17 cm high.
 
 It then writes `ATTRIBUTION.md` (every source with its licence; the bake copies it next to the level's `OpenDrive/` and `TM/`
 folders), and with `--bake` bakes the level with `ue/bake_city.py` as the city twins are baked: `bake_level.py` in
