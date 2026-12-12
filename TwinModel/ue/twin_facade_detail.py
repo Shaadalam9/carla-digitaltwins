@@ -7,7 +7,7 @@ twinmodel/export/facades.py and imported over the level's own texture assets, as
     UnrealEditor-Cmd <uproject> -run=pythonscript -script="<abs>/ue/twin_facade_detail.py --textures DIR"
     # every facade a level has (realism round 77: the walls' weathering), not only the region's detail styles:
     python ue/twin_facade_detail.py --textures DIR --name SalamancaPlaza --region es \
-        --existing <Content>/Carla/Maps/Twins/SalamancaPlaza/Textures
+        --existing <Content>/Carla/Maps/Twins/SalamancaPlaza/Textures   # [--asset-name TUeCampus for TUeCampusWin]
     # undo: step 2 with a DIR of the level's old PNGs (--from-export EXPORT_UE: the PNGs of the export the level
     # was baked from, or of any export made with the same facade code), or restore the backup of the Textures folder
 
@@ -86,20 +86,23 @@ def plan_existing(region, have):
     return out
 
 
-def make_textures(d, name, region, px=None, only=None, have=None):
+def make_textures(d, name, region, px=None, only=None, have=None, asset_name=None):
     """Outside the editor: the PNGs and facades.json (asset name -> file, slot) into d. ``have``
-    (existing_facades): every style and variant the level has, instead of the region's detail styles."""
+    (existing_facades): every style and variant the level has, instead of the region's detail styles.
+    ``asset_name``: the textures' name part when a level copy kept its source's (TUeCampusWin has T_TUeCampus_*)."""
     sys.path.insert(0, os.path.dirname(HERE))
     from twinmodel.export import facades as fc
     os.makedirs(d, exist_ok=True)
     px = px or fc.TEX_PX
     assets = {}
-    for src, dst in (plan_existing(region, have) if have else plan(region)):
+    if have is not None and not have:
+        raise SystemExit("no T_%s_facade_*_d.uasset in the --existing folder" % name)
+    for src, dst in (plan_existing(region, have) if have is not None else plan(region)):
         if only and src not in only:
             continue
         st_src, st = fc.STYLES[src], fc.STYLES[dst]
         # a level has the variants its bake picked: up to the generic style's colours (keys facade_<src>_<v>)
-        variants = have[src] if have else range(max(len(st_src.colours), len(st.colours) if src == dst else 0))
+        variants = have[src] if have is not None else range(max(len(st_src.colours), len(st.colours) if src == dst else 0))
         for v in variants:
             key = fc.material_key(src, v)
             alb, nrm, orm = fc.synth_facade(st, v, px=fc.texture_px_for(dst, px))
@@ -108,7 +111,7 @@ def make_textures(d, name, region, px=None, only=None, have=None):
             if lights is not None and not st_src.blank:
                 arrs["w"] = lights
             for suf, arr in arrs.items():
-                asset = "T_%s_%s_%s" % (name, key, suf)
+                asset = "T_%s_%s_%s" % (asset_name or name, key, suf)
                 fc.save_png(os.path.join(d, asset + ".png"), arr)
                 assets[asset] = {"file": asset + ".png", "slot": SUFFIX_SLOT[suf], "style": dst, "variant": v}
             print("%s: %s variant %d" % (key, dst, v), flush=True)
@@ -178,9 +181,10 @@ def main(argv):
             copy_export(d, name, region, opt("--from-export"))
         else:
             only = opt("--styles")
-            have = existing_facades(opt("--existing"), name) if opt("--existing") else None
+            an = opt("--asset-name")
+            have = existing_facades(opt("--existing"), an or name) if opt("--existing") else None
             make_textures(d, name, region, int(opt("--px")) if opt("--px") else None,
-                          set(only.split(",")) if only else None, have)
+                          set(only.split(",")) if only else None, have, an)
         return
     for one in d.split(","):      # in the editor several levels' DIRs in one run: DIR1,DIR2,...
         in_editor(one)

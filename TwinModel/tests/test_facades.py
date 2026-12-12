@@ -477,6 +477,12 @@ def test_facade_detail_for_every_facade_a_level_has(tmp_path):
     names = set(json.load(open(out / "facades.json"))["assets"])
     assert {"T_Lvl_facade_render_warm_2_d", "T_Lvl_facade_office_glass_1_orm"} <= names
     assert "T_Lvl_facade_render_warm_0_d" not in names and not any("gone_style" in n for n in names)
+    copy = tmp_path / "copy"
+    tool.make_textures(str(copy), "LvlWin", "es", px=64, have={"render_warm": [0]}, asset_name="Lvl")
+    meta = json.load(open(copy / "facades.json"))
+    assert meta["name"] == "LvlWin" and "T_Lvl_facade_render_warm_0_d" in meta["assets"]
+    with pytest.raises(SystemExit):
+        tool.make_textures(str(tmp_path / "none"), "Lvl", "es", px=64, have={})
 
 
 def test_facade_detail_texture_settings_match_the_bake():
