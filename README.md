@@ -63,6 +63,14 @@ side whose own tags say `cycleway=track` gets its parking lane between the traff
 OSM street are often 2-3 m apart, so the match goes by the order of the strips across the street, not by their place
 (`lanegraph._kerb_cycle_sides`, `twinmodel/ingest/street_areas.py`).
 
+A cycle lane runs on to the next junction: OSM often tags `cycleway:<side>=lane` on one piece of a split way only, and
+the lane stopped dead against the next piece's sidewalk (EhvCentre's Parklaan: the red lane ran into the paving, and
+SUMO's cyclists rode the carriageway). A side with a biking lane hands a copy to the side it continues into across
+every road-to-road link, up to the next junction, taking its width from that side's sidewalk down to the profile's
+minimum (`lanegraph._continue_bike_lanes`), and the OpenDRIVE links biking lanes across such splits also when the
+lanes inside them differ (parking on one piece). Biking lanes that stop at a road-to-road link: EhvCentre 13 -> 0,
+TUeCampus 3 -> 0, AmsterdamDam 12 -> 0.
+
 The stage ends by parsing the result with `carla.Map` and writing `report.json`; a non-zero exit means the OpenDRIVE did not validate.
 
 ### 2. Export the bake input
