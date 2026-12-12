@@ -284,6 +284,17 @@ over about a metre towards kerbs and paving; and a sharper mask edge (`Mask Shar
 `ue/twin_lawn_look.py --maps DIR [Name ...] [--set Lawn_Value=0.7] [--off]` rebuilds every level's `M_TwinLawn`
 in place (the tiles' instances keep their parent; the old lawn and paving scalars are kept).
 
+**Weathered walls (2026-12-12, realism round 77).** Against street photos the twins' facades had 40 % of the fine
+detail (Salamanca and Shibuya: 0.050 vs 0.12 |Laplacian|/luma) and more saturation (0.24-0.25 vs 0.16-0.19): a flat
+paint colour. `facades.synth_facade` now weathers the wall layer of plaster, concrete, brick and tile styles before
+the windows, bands and ironwork are drawn on it (those stay exact): paint faded towards its own grey (12 %), a
+grey-brown film of dirt uneven over metres (13 % on average), rain streaks that come in patches, and on plaster and
+concrete a trowelled grain in the albedo and the normal map (`WEATHER_WALLS`, `_weather`, own random draws; the
+other draws are unchanged). New bakes get it. Baked levels: `ue/twin_facade_detail.py --textures DIR --name Name
+--region R --existing <Content>/Carla/Maps/Twins/Name/Textures` draws every facade texture the level has (each style
+and variant, the region's look where bay and storey match), then in the editor `--textures DIR1,DIR2,...` imports
+them over the level's own assets.
+
 **Grass blades (2026-12-12, realism round 77).** A texture has no silhouette: `tools/grass_scatter.py EXPORT/ue
 --out FILE` puts points (0.5 m jittered grid, seeded per tile) where the lawn mask is sure (>= 0.8), at least
 0.4 m from its edge and within 14 m of it (cameras stand on roads and paths; the inner part of a big park is never
