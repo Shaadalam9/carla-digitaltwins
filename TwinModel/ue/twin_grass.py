@@ -88,10 +88,28 @@ def foliage_types():
     return out
 
 
-def _world(name):
+def _world(name, box=None):
+    """Loads the level; in a World Partition level (a commandlet loads only the always-loaded actors) also the
+    actors within box (lo, hi in cm), so that the traces hit the ground tiles there."""
     level = "/Game/Carla/Maps/Twins/%s/%s" % (name, name)
-    unreal.EditorLoadingAndSavingUtils.load_map(level)
-    return unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world(), level
+    if not unreal.get_editor_subsystem(unreal.LevelEditorSubsystem).load_level(level):
+        raise RuntimeError("cannot load " + level)
+    world = unreal.get_editor_subsystem(unreal.UnrealEditorSubsystem).get_editor_world()
+    wpl = getattr(unreal, "WorldPartitionBlueprintLibrary", None)
+    if box is not None and wpl is not None:
+        try:
+            descs = wpl.get_intersecting_actor_descs(unreal.Box(unreal.Vector(*box[0]), unreal.Vector(*box[1])))
+            if descs:
+                wpl.load_actors([d.guid for d in descs])
+                _log("%s: %d actors loaded" % (name, len(descs)))
+        except Exception as exc:  # noqa: BLE001  (not a World Partition level)
+            _log("%s: no World Partition actors loaded (%s)" % (name, exc))
+    return world, level
+
+
+def _save():
+    if not unreal.EditorLoadingAndSavingUtils.save_dirty_packages(True, True):
+        raise RuntimeError("level save failed")
 
 
 def _ground_hit(world, x, y):
@@ -120,7 +138,12 @@ def _ground_hit(world, x, y):
 
 def plant(name, points_file):
     data = json.load(open(points_file))
-    world, level = _world(name)
+    xs = [p[0] for pts in data["tiles"].values() for p in pts]
+    ys = [p[1] for pts in data["tiles"].values() for p in pts]
+    if not xs:
+        _log("%s: no grass points" % name)
+        return
+    world, level = _world(name, ((min(xs) - 1000, min(ys) - 1000, -100000), (max(xs) + 1000, max(ys) + 1000, 300000)))
     fts = foliage_types()
     for ft in fts:
         unreal.InstancedFoliageActor.remove_all_instances(world, ft)
@@ -150,16 +173,16 @@ def plant(name, points_file):
         if tr:
             unreal.InstancedFoliageActor.add_instances(world, ft, tr)
             total += len(tr)
-    unreal.EditorLoadingAndSavingUtils.save_current_level()
+    _save()
     _log("%s: %d grass clusters planted of %d points (%d cells traced, %d points not over the ground)" % (
         name, total, n_pts, len(cells), n_miss))
 
 
 def remove(name):
-    world, level = _world(name)
+    world, level = _world(name, ((-1e7, -1e7, -1e6), (1e7, 1e7, 1e6)))
     for ft in foliage_types():
         unreal.InstancedFoliageActor.remove_all_instances(world, ft)
-    unreal.EditorLoadingAndSavingUtils.save_current_level()
+    _save()
     _log("%s: grass removed" % name)
 
 
