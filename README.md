@@ -504,6 +504,15 @@ dashes, since a Dutch zebra gives pedestrians priority. The manifest's `stats.cr
 Measured on the rb61 models (2026-12-12): EhvCentre 139 crossings, 38 zebra, 48 dashes, 27 dots, 26 none (white paint
 1,834 -> 695 m2); TUeCampus 76: 18 / 31 / 24 / 3; AmsterdamDam 101: 78 zebra; Zurich 252: 149 zebra, 103 none.
 
+**Crossings as wide as on the photo.** OSM rarely tags `crossing:width`, so a crossing used to be the profile's
+`crossing.width` (4 m in Japan). `bake-export` now measures each one on the build's own aerial photo
+(`twinmodel.crossingwidth`): the brightness of the walking line across offsets along the road, the band where it stays
+above halfway between the asphalt and the paint. The crossing is re-cut to that width over its own length, clipped to
+the road surface; crossings covered by another are dropped; unclear profiles keep their width (`--crossing-widths off`:
+the profile's widths). Tags `width_m`, `width_source=ortho`. ShibuyaCrossing (2026-12-12): 196 of 355 crossings
+measured, 26 duplicates dropped; the scramble's diagonal 4 -> 10 m, north leg 4 -> 9.75 m, west, east and south legs
+4 -> 6-7 m (GSI seamless photo, 0.25 m resampled).
+
 **PLATEAU's photo textures.** Where a PLATEAU city model has LoD 2 appearances (Shibuya 2023: 98 % of the
 surfaces), the textures are taken from the CityGML (`citygml.textures`, the images fetched from the zip by range
 requests) and packed into one 4096 px atlas per 250 m tile (`realbuildings.pack_atlas`), so the buildings carry
