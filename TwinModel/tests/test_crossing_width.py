@@ -46,6 +46,8 @@ def test_band_measured_and_recentred():
     assert abs(c.geometry.centroid.x - 1.0) <= 0.3
     assert c.geometry.bounds[1] >= -8.06 and c.geometry.bounds[3] <= 8.06     # still kerb to kerb, on the road
     assert c.tags["width_source"] == "ortho" and abs(c.tags["width_m"] - 10.0) <= 0.5
+    # an overlay on the road mesh for the export (export.ue: road_cover = road buffered 2 cm contains it)
+    assert box(-40, -8, 40, 8).buffer(0.02).contains(c.geometry)
 
 
 def test_shifted_band_moves_the_crossing():

@@ -13,7 +13,8 @@ brightest thing on asphalt, and a zebra's bars blur to light grey at 0.25-0.5 m 
 that profile stays above halfway between the asphalt and the paint plateau, around the crossing's own position. A
 measurement counts only with a clear plateau (CONTRAST_MIN grey levels over the asphalt, both edges inside the
 window, width within [MIN_W, MAX_W]); otherwise the crossing keeps its width. The new band runs over the crossing's
-own length (kerb to kerb, as built) and is clipped to the road surface, so it never paints a pavement or an island.
+own length (kerb to kerb, as built) and is clipped to the road surface, so it never paints a pavement or an island;
+a crossing cut out of the road surface keeps covering its own hole.
 Crossings left covered by another one (two OSM nodes on one band, the same way mapped twice) are dropped.
 
 Tags on a measured crossing: ``width_m``, ``width_source = "ortho"``, ``width_shift_m`` (its centre moved this far
@@ -128,7 +129,8 @@ def apply(model, ortho, provider: Optional[str] = None) -> dict:
         return stats
     sample = _sampler(ortho)
     road = unary_union([s.geometry for s in model.surfaces if s.kind in ("drivable", "parking")])
-    road = road.buffer(0.05) if not road.is_empty else road
+    cover = road.buffer(0.02) if not road.is_empty else None      # the export's road_cover (export.ue)
+    road = road.buffer(-0.01) if not road.is_empty else road     # inside the export's road_cover: an overlay
     stats["crossings"] = len(xs)
     for s in xs:
         w = _walk_dir(model, s)
@@ -161,6 +163,9 @@ def apply(model, ortho, provider: Optional[str] = None) -> dict:
         if new.is_empty or new.area < 0.5 * min(rect.area, g.area):
             stats["kept"] += 1
             continue
+        if cover is not None and not cover.contains(g):
+            # a crossing cut out of the road surface (export: "as road") keeps filling its own hole
+            new = unary_union([new, g])
         if new.geom_type == "GeometryCollection":
             new = unary_union([q for q in new.geoms if q.geom_type in ("Polygon", "MultiPolygon")])
         s.geometry = new
