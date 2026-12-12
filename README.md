@@ -266,6 +266,34 @@ is lawn (2026-12-12, before -> after):
 Planted ground matters in green towns and campuses; a dense centre's open ground is mostly paved (squares,
 pedestrian areas), which this does not change.
 
+**Lawn look (2026-12-12, realism round 77).** Seen in the twin_salamanca clip a lawn was one bright, smooth,
+tiling grass with cyan-white blotches (r77l against the photos: lawn luma 118-125 vs 62-102, fine detail a third
+of a real lawn's, TUeCampus saturation 0.27 vs 0.41; the far lawn so pale the segmenter called it road). The
+blotches were the ortho's bluish shade showing through where the mask is partial or has holes (shade is excluded
+from the mask). The lawn master (`ue/twin_lawn.py`, `LAWN_VERSION` 4) now has, when the export has the look maps
+(`tools/fetch_lawn_textures.py`: ambientCG Grass001, a dark dense grass at 1.4 m, and Ground003, worn soil with
+grass at 2.1 m, CC0; credited as `ambientcg_grass001` / `ambientcg_ground003`): a second grass mixed in by a
+9 m noise (no repeat at any distance), turned 90 degrees; a camera-distance blend from 10 m over 30 m to the far
+grass instead of the photo; dry patches (straw) by climate (`lawn_dryness` from the geo reference: 0.45 in
+Mediterranean climates such as Salamanca, 0.6 in deserts, 0.12 elsewhere); one value and saturation (0.72, 1.1);
+the mask's own low mips as "lawn around here", so a hole or a partial mask inside a lawn is filled with grass where
+the photo is dark (shade) and worn ground where it is bright, and the lawn's edge is worn (bare soil, Ground003)
+over about a metre towards kerbs and paving; and a sharper mask edge (`Mask Sharpness` 2). All are scalars on
+`M_TwinLawn` (`look_scalars` in the manifest's `lawn_material`). Baked levels without a rebake:
+`python ue/twin_lawn_look.py --maps DIR` fetches the maps outside the editor, then in the editor
+`ue/twin_lawn_look.py --maps DIR [Name ...] [--set Lawn_Value=0.7] [--off]` rebuilds every level's `M_TwinLawn`
+in place (the tiles' instances keep their parent; the old lawn and paving scalars are kept).
+
+**Grass blades (2026-12-12, realism round 77).** A texture has no silhouette: `tools/grass_scatter.py EXPORT/ue
+--out FILE` puts points (0.5 m jittered grid, seeded per tile) where the lawn mask is sure (>= 0.8), at least
+0.4 m from its edge and within 14 m of it (cameras stand on roads and paths; the inner part of a big park is never
+seen closer), and `ue/twin_grass.py --points FILE Name` plants CARLA's own grass clusters there as foliage
+(instanced, random turn and size, tilted to the ground, no collision or shadow, culled from 22 to 35 m), each at the
+height of the level's own ground tile under it (none where something else is above the ground); `--off` removes
+them, `--info` lists the meshes. The instances live in the level, so a rebake drops them: run it again after one.
+Points per twin: SalamancaPlaza 108 k, ShibuyaCrossing 9.6 k, AmsterdamDam 11 k, NycMidtown 28 k, ZurichHB 117 k,
+EhvCentre 1.0 M, TUeCampus 1.6 M.
+
 **Photo colour (2026-11-29).** An aerial photo is taken through a kilometre of air and lit by its own sun, and as
 albedo that showed: GSI's hazy Shibuya photo (black level 54/72/84, blue the highest) rendered the plaza pale
 blue, and the shadow lift, with a gain per channel up to 2.6, turned EhvCentre's rail yard and dark asphalt (never

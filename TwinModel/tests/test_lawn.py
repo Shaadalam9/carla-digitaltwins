@@ -444,3 +444,19 @@ def test_lawn_look_parameters_and_climate():
     assert "tm.LOOK_SHARED" in src and 'lm.get("look_scalars")' in src
     fix = (UE / "twin_lawn_look.py").read_text()
     assert "build_master" in fix and "LOOK_SHARED" in fix and "lawn_dryness" in fix and "--off" in fix
+
+
+def test_grass_points_stay_off_lawn_edges_and_inside_the_band():
+    import numpy as np
+    from tools import grass_scatter as gs
+    m = np.zeros((500, 500), np.float32)
+    m[100:400, 100:400] = 1.0                     # a 150 m lawn square on a 250 m tile (0.5 m pixels)
+    pts = gs.tile_points(m, (0, -1), 250.0, spacing=1.0, band=10.0, edge=0.5, seed=1)
+    assert len(pts) > 0
+    x = pts[:, 0] / 100.0                         # model metres east
+    y = -pts[:, 1] / 100.0                        # model metres north
+    col, row = x / 0.5, (0.0 - y) / 0.5           # tile (0, -1) spans y in [-250, 0): row 0 at y = 0
+    assert ((col > 100) & (col < 400) & (row > 100) & (row < 400)).all()
+    inner = (col > 125) & (col < 375) & (row > 125) & (row < 375)   # deeper than the 10 m band
+    assert not inner.any()
+    assert len(gs.tile_points(np.zeros((64, 64), np.float32), (0, 0), 250.0)) == 0
