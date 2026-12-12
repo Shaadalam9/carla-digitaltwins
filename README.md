@@ -348,7 +348,9 @@ meshes):
   No patch lies on steps (their footprint and 0.3 m round them is never a gap). A kerb face standing between two
   surfaces at the same height and sticking out of both is the old end of a surface something later joined on, and is
   removed (with the 12 cm strip it may enclose): a 15 cm kerb across De Zaale where the Atlas passage was levelled,
-  which cars drove over (twin_tue_campus, 2026-11-29). With the level's OpenDRIVE (`--xodr`, as `twin` passes it), a
+  which cars drove over (twin_tue_campus, 2026-11-29). So is a face that sticks out of a level surface in part and
+  runs on buried in one at its top (no kerb edge there either): one face of that old kerb ran 2.3 m across the lane
+  and 2.2 m on under the pavement, a 15 cm fin left in the road (2026-12-12). With the level's OpenDRIVE (`--xodr`, as `twin` passes it), a
   thin kerb-high sliver of ground or pavement that a drivable lane's centre line crosses (up and back down within
   1.5 m: a wedge left between two road meshes at a joint) is taken out first, so the passes close it with the road.
   So is a strip thinner than that walk's 10 cm samples that a wheel track crosses (the lane's centre and 0.4 m and

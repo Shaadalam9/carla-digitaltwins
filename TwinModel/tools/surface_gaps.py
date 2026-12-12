@@ -88,6 +88,7 @@ STRAY_SIDE = 0.3       # m either side of a kerb face where its two surfaces are
 STRAY_MIN_LEN = 1.0    # m: shorter kerb faces (round a pavement's tip) are left alone
 SLIVER = 0.12         # m: a raised strip this narrow between stray kerb faces goes with them
 STRAY_MAX = 0.6        # m: a face sticking up more than this is a wall, not a kerb (left alone)
+STRAY_AT = (0.2, 0.5, 0.8)   # where along a kerb face its two sides are read (more points near its ends keep real strays)
 GAPS_BACKUP = "gaps_backup"
 PROVENANCE = "inferred: surface gap closed with the neighbouring surface (tools/surface_gaps.py)"
 
@@ -731,8 +732,10 @@ def _surface_z(tree, tris, pts, zmax):
 def stray_kerbs(ue: Path, man: dict, fix=True, log=print) -> dict:
     """Kerb faces (curb, riser) standing between two surfaces at the same height and sticking up out of both:
     removed with ``fix`` (the export's file kept in ``gaps_backup/``). A face is read at three points along it,
-    ``STRAY_SIDE`` m to either side; it is stray where both sides have a road or pavement surface within ``RISE`` of
-    each other and its top is more than ``RISE`` (and at most ``STRAY_MAX``) above them at all three. Verges and raised
+    ``STRAY_SIDE`` m to either side (at ``STRAY_AT``); it is stray where both sides have a road or pavement surface
+    within ``RISE`` of each other and its top is more than ``RISE`` (and at most ``STRAY_MAX``) above them, at every
+    point or else buried in a surface at its top on both sides (twin_tue_campus, 2026-12-12: one face of the old
+    end kerb under Atlas ran 2.3 m across the lane and 2.2 m on under the pavement, 15 cm out of the road). Verges and raised
     ground count as surfaces too (a road mesh running on under a verge must not make the verge's kerb look stray)."""
     surf = []
     for a in man.get("assets", []):
@@ -775,16 +778,23 @@ def stray_kerbs(ue: Path, man: dict, fix=True, log=print) -> dict:
         long_ = np.hypot(*(B - A).T) > STRAY_MIN_LEN
         side = nrm[idx, :2] / h[idx, None]
         top = q[:, :, 2].max(axis=1)
-        stray = long_.copy()
+        ok, sticks = long_.copy(), np.zeros(len(q), bool)
         zlim = top + 0.05
-        for frac in (0.2, 0.5, 0.8):
+        for frac in STRAY_AT:
             m = A + (B - A) * frac
+            out_, hid = np.ones(len(q), bool), np.ones(len(q), bool)
             for off in (STRAY_SIDE, 0.05):      # and right beside it: the tip of a narrow pavement is no stray
                 za = _surface_z(tree, surf, m + side * off, zlim)
                 zb = _surface_z(tree, surf, m - side * off, zlim)
                 hi = np.fmax(za, zb)
-                stray &= np.isfinite(za) & np.isfinite(zb) & (np.abs(za - zb) < RISE) & \
-                    (top - hi > RISE) & (top - hi <= STRAY_MAX)
+                level = np.isfinite(za) & np.isfinite(zb) & (np.abs(za - zb) < RISE)
+                out_ &= level & (top - hi > RISE) & (top - hi <= STRAY_MAX)
+                hid &= level & (top - hi <= RISE)
+            # out of a level surface here, or buried in one at its top (the part of an old end kerb running on
+            # under a pavement: no kerb edge either): a real kerb has a lower surface on one side somewhere
+            ok &= out_ | hid
+            sticks |= out_
+        stray = ok & sticks
         if not stray.any():
             continue
         drop = idx[stray]

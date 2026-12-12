@@ -69,6 +69,32 @@ def test_a_kerb_face_across_a_continuous_road_is_removed_and_a_real_kerb_stays(t
     assert (ue / "gaps_backup" / "meshes" / "T_curb_across.glb").exists()
 
 
+def test_a_kerb_face_running_on_from_the_road_under_a_pavement_is_stray(tmp_path):
+    # twin_tue_campus (2026-12-12): one face of the old end kerb under Atlas ran across the lane (y -3.5..0) and on
+    # under the pavement at the kerb's height (y 0..4): stray, though only part of it stands out of the road;
+    # the road's edge kerb along that pavement (one side low) stays
+    ue = _export(tmp_path, [("drivable", -20, 0, -3.5, 0.0, 16.26), ("drivable", 0, 20, -3.5, 0.0, 16.26),
+                            ("sidewalk", -20, 20, 0.0, 4.0, 16.41)], ground_z=15.9)
+    v, f = _face_x(0.0, -3.5, 4.0, 15.76, 16.41)
+    _add(ue, "riser", "T_riser_on", v, f)
+    v2 = [[-20, 0.0, 16.26], [20, 0.0, 16.26], [20, 0.0, 16.41], [-20, 0.0, 16.41]]
+    _add(ue, "curb", "T_curb_edge", v2, [[0, 1, 2], [0, 2, 3]])
+    found = surface_gaps.stray_kerbs(ue, json.loads((ue / "manifest.json").read_text()), fix=True,
+                                     log=lambda *a: None)
+    assert found["faces"] == 2
+    assert _tri_count(ue, "T_riser_on") == 0 and _tri_count(ue, "T_curb_edge") == 2
+
+
+def test_a_kerb_face_buried_in_a_pavement_its_whole_length_is_not_stray(tmp_path):
+    ue = _export(tmp_path, [("drivable", -20, 20, -3.5, 0.0, 16.26), ("sidewalk", -20, 20, 0.0, 4.0, 16.41)],
+                 ground_z=15.9)
+    v, f = _face_x(0.0, 0.5, 3.5, 15.76, 16.41)
+    _add(ue, "riser", "T_riser_under", v, f)
+    found = surface_gaps.stray_kerbs(ue, json.loads((ue / "manifest.json").read_text()), fix=False,
+                                     log=lambda *a: None)
+    assert found["faces"] == 0
+
+
 def test_a_kerb_between_a_road_and_a_lower_road_is_not_stray(tmp_path):
     # a 15 cm step between two road pieces is a step the kerb face closes: kept
     ue = _export(tmp_path, [("drivable", -20, 0, -3.5, 3.5, 16.41), ("drivable", 0, 20, -3.5, 3.5, 16.26)])
