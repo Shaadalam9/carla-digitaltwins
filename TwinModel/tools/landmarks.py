@@ -490,13 +490,18 @@ def coping(levels, mesh, height=0.9, thick=0.25, min_area=100.0):
 
 def road_starting_at(roads, xy, tol: float = 2.0):
     """The OpenDRIVE road (XML element) whose reference line starts nearest to ``xy`` (OpenDRIVE x, y), within ``tol``
-    metres; ValueError when none does."""
-    best, dist = None, tol
+    metres; ValueError when none does. A road outside junctions wins over a junction's connecting road starting at the
+    same place (a connector out of the road's start shares its start point: 2026-12-13 the TU/e passage took the
+    connector j49c2 instead of De Zaale itself)."""
+    best, key = None, None
     for r in roads:
         g = r.find("planView").findall("geometry")[0]
         d = math.hypot(float(g.get("x")) - xy[0], float(g.get("y")) - xy[1])
-        if d <= dist:
-            best, dist = r, d
+        if d > tol:
+            continue
+        k = (r.get("junction", "-1") not in ("-1", ""), d)       # outside junctions first, then nearest
+        if key is None or k < key:
+            best, key = r, k
     if best is None:
         raise ValueError(f"no OpenDRIVE road starts within {tol} m of {list(xy)}")
     return best
