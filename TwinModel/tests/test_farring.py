@@ -317,3 +317,15 @@ def test_marker_is_a_tiny_closed_mesh_deep_under_the_trees():
     P = m.positions[m.faces]
     n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
     assert (np.einsum("ij,ij->i", n, P.mean(axis=1) - m.positions.mean(axis=0)) > 0).all()       # faces outwards
+
+
+def test_twin_extent_counts_water_past_the_ground(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("far_ring_tool", Path(__file__).parents[1] / "tools" / "far_ring.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+
+    def a(kind, x0, x1):
+        return {"kind": kind, "file": "none.glb", "bbox_ue": {"min": [x0 * 100, -70000, 0], "max": [x1 * 100, 70000, 0]}}
+    man = {"assets": [a("groundplane", -700, 160), a("water", 0, 220), a("building_3dbag", 0, 400)]}
+    rect, _ = tool.twin_extent(man, tmp_path)
+    assert rect == (-700.0, -700.0, 220.0, 700.0)        # EuropoortPort: the ring starts where the twin's water ends

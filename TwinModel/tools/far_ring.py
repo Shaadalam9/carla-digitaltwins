@@ -60,7 +60,10 @@ def twin_extent(man: dict, ue_dir: Path):
         b = man["bbox_ue"]
         rect = (b["min"][0] / 100, -b["max"][1] / 100, b["max"][0] / 100, -b["min"][1] / 100)
         return rect, None
-    mins = np.array([a["bbox_ue"]["min"] for a in assets]); maxs = np.array([a["bbox_ue"]["max"] for a in assets])
+    # the twin's water counts too: at EuropoortPort it goes 57 m further than any ground, and the ring's water, begun at
+    # the ground's edge, lay in the same plane over it (2026-12-17)
+    ext = assets + [a for a in man.get("assets", []) if a.get("kind") in ("water", "water_still")]
+    mins = np.array([a["bbox_ue"]["min"] for a in ext]); maxs = np.array([a["bbox_ue"]["max"] for a in ext])
     rect = (float(mins[:, 0].min()) / 100, float(-maxs[:, 1].max()) / 100,
             float(maxs[:, 0].max()) / 100, float(-mins[:, 1].min()) / 100)
     band = 40.0
