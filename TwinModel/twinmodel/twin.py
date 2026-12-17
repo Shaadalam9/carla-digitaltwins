@@ -398,6 +398,8 @@ def twin(args) -> int:
         if not step("cycle", ycmd, lambda: False, lambda: _cycle_text(man_path)):
             say("note", "cycle", "cycle paths keep the surface they lie on (coupled-carla lays red strips in NL)")
         fcmd = [py, TOOLS / "far_ring.py", out / "ue"] + (["--country", iso2] if iso2 else [])
+        if getattr(args, "water_tile", None):
+            fcmd += ["--water-tile", args.water_tile]
         if not step("farring", fcmd, lambda: (out / "ue" / "far_ring" / "far_ring.json").exists()
                     and bool((_json(man_path) or {}).get("far_ring")),
                     lambda: _farring_text(man_path)):
